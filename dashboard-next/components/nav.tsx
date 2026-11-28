@@ -24,6 +24,7 @@ const BOT_LINKS: Array<{ href: string; label: string; min: Role }> = [
   { href: '/bot/engine', label: 'محرك التصفية', min: 'viewer' },
   { href: '/bot/rules', label: 'القواعد', min: 'viewer' },
   { href: '/bot/alerts', label: 'التنبيهات', min: 'viewer' },
+  { href: '/bot/alerts/replies', label: 'الردود الجاهزة', min: 'viewer' },
   { href: '/bot/blocked', label: 'الحظر', min: 'viewer' },
   { href: '/bot/quality', label: 'الجودة', min: 'viewer' },
   { href: '/bot/performance', label: 'الأداء', min: 'viewer' },
