@@ -2100,18 +2100,21 @@ class DashboardAPI:
             "username": a.get("username"),
             "display_name": a.get("name"),
             "description": (row or {}).get("description"),
-            "added_at": (a.get("created_at") if kind == "panel" else None),
-            "updated_at": a.get("updated_at"),
+            "added_at": _to_epoch((row or {}).get("created_at")) if kind == "panel" else None,
+            "updated_at": _to_epoch((row or {}).get("updated_at")) if kind == "panel" else None,
             "last_active": a.get("last_active_at"),
         }
         connection: Dict[str, Any] = {
             "connection_status": ("متصلة" if a.get("connected") else "غير متصلة"),
             "auth_status": a.get("status"),
-            "session_state": a.get("session_state"),
+            "session_state": (a.get("session_state")
+                              or ("needs_relogin" if a.get("status") == "needs_relogin"
+                                  else "active_verified" if a.get("status") == "active"
+                                  else "stored_encrypted")),
             "last_connected_at": (row or {}).get("last_connected_at") if kind == "panel" else None,
             "last_disconnected_at": (row or {}).get("last_disconnected_at") if kind == "panel" else None,
             "last_error": a.get("last_error"),
-            "last_error_at": a.get("last_error_at"),
+            "last_error_at": a.get("last_error_at") or _to_epoch((row or {}).get("last_error_at")),
             "terminal_error": a.get("terminal_error"),
             "reconnect_attempts": a.get("reconnect_attempts"),
             "reconnect_running": (a.get("reconnect") or {}).get("running"),
@@ -2120,10 +2123,10 @@ class DashboardAPI:
         }
         runtime: Dict[str, Any] = {
             "monitoring_enabled": a.get("monitoring_enabled"),
-            "priority": a.get("priority"),
+            "priority": a.get("priority") if a.get("priority") is not None else (row or {}).get("priority"),
             "is_main": a.get("is_main"),
-            "role": a.get("role"),
-            "processing_status": a.get("processing_status"),
+            "role": a.get("role") or (row or {}).get("role") or ("env" if kind == "env" else "monitor"),
+            "processing_status": a.get("processing_status") or (row or {}).get("processing_status"),
             "monitor_up": self._monitor_by_name(name) is not None,
         }
         stats: Dict[str, Any] = {
