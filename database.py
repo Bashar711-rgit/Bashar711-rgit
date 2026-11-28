@@ -1036,6 +1036,25 @@ class EnhancedDatabase:
             logger.debug(f"get_alert_id_by_hash skipped: {type(e).__name__}")
         return None
 
+    async def get_alert_owner_by_hash(self, message_hash: str) -> Optional[str]:
+        """owner_account الحقيقي: اسم الحساب الذي استقبل الرسالة الأصلية
+        (قاعدة reply_fix.py حرفياً — alerts.account_name يكتبه حساب المراقبة
+        الذي استقبل). يعيد None إن غاب (فشل-آمن)."""
+        try:
+            mh = str(message_hash or "").strip()
+            if not mh:
+                return None
+            row = await self._fetchone(
+                "SELECT account_name FROM alerts WHERE message_hash = ? LIMIT 1",
+                (mh,),
+            )
+            if row:
+                name = str(row.get("account_name") or "").strip()
+                return name or None
+        except Exception as e:
+            logger.debug(f"get_alert_owner_by_hash skipped: {type(e).__name__}")
+        return None
+
     async def link_alert_reply_context(
         self, message_hash: str, target_message_id: Optional[int] = None
     ) -> Optional[int]:

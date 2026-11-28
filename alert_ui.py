@@ -54,6 +54,8 @@ from contact_target import SENDER_LABEL, metric_inc, utf16_len  # noqa: E402
 # v16.3.0: بوابة السلك — نفس عقد شكل الروابط المستخدم في Bot API ومسار
 # الحسابات (unified_alerts.card) كي لا يصل رابط مشوّه إلى MTProto أبداً.
 from unified_alerts.card import is_safe_button_url  # noqa: E402
+# v17.3.0: هاندلر الردود الإدارية (زر «رد») — مستقل كلياً عن ^copy_
+from reply_buttons import ReplyMenuHandler  # noqa: E402
 
 try:  # Telethon ≥ 1.45 — طبقة الأزرار المُعاد هيكلتها
     from telethon.tl.types import (
@@ -132,6 +134,7 @@ class AlertBotClient:
         token: Optional[str],
         db: Any,
         target_chat_id: Any = 0,
+        reply_client_resolver: Optional[Any] = None,
     ) -> None:
         self.api_id = int(api_id or 0)
         self.api_hash = str(api_hash or "")
@@ -145,6 +148,11 @@ class AlertBotClient:
         self.bot_username: Optional[str] = None
         self.bot_id: Optional[int] = None
         self._started = False
+        # ══ v17.3.0: هاندلر الردود الإدارية (زر «رد») — مستقل كلياً ══
+        # لا يلمس معالج ^copy_ ولا أي مسار قائم؛ بلا resolver يعمل معطل
+        # (فشل ميزة الرد يؤثر على ميزة الرد وحدها).
+        self.reply_menu: Optional[ReplyMenuHandler] = None
+        self._reply_client_resolver = reply_client_resolver
 
     # ── الحالة ──
     @property
@@ -201,6 +209,33 @@ class AlertBotClient:
         @client.on(events.CallbackQuery(pattern=rb"^copy_"))
         async def _copy_cb(event: Any) -> None:  # pragma: no cover - wiring only
             await self._handle_copy_callback(event)
+
+        # ══ v17.3.0: هاندلر الردود الإدارية — نمط ^rd مستقل (rdy/rdp/rdt/
+        # rdb/rdc) — لا يلمس ^copy_ ولا أي هاندلر قائم. القفل على ميزة الرد
+        # وحدها: بلا db أو فشل بناء الهاندلر يبقى كل ما عداها يعمل ══
+        if self.db is not None:
+            try:
+                self.reply_menu = ReplyMenuHandler(
+                    db=self.db,
+                    client_resolver=self._reply_client_resolver,
+                    target_chat_id=self.target_chat_id,
+                )
+                self.reply_menu.set_same_chat_checker(self._same_chat)
+
+                @client.on(events.CallbackQuery(pattern=rb"^rd"))
+                async def _rd_cb(event: Any) -> None:  # pragma: no cover - wiring only
+                    await self.reply_menu.handle_callback(event)
+
+                logger.info(
+                    "✅ هاندلر الردود الإدارية جاهز: rdy/rdp/rdt/rdb/rdc "
+                    "(زر «رد» — مشرفون فقط — v17.3.0)"
+                )
+            except Exception as _rd_err:
+                self.reply_menu = None
+                logger.warning(
+                    f"⚠️ reply-menu handler skipped: {type(_rd_err).__name__}: "
+                    f"{str(_rd_err)[:100]} — ميزة الرد معطلة والتنبيهات تعمل"
+                )
 
     @staticmethod
     def _same_chat(a: Any, b: Any) -> bool:

@@ -201,13 +201,20 @@ def is_safe_button_url(url: Any) -> bool:
 
 
 def sanitize_alert_buttons(buttons: Any) -> Tuple[Optional[List[List[Dict[str, Any]]]], int]:
-    """══ بوابة السلك v16.3.0 — اللوحة النهائية قبل الإرسال ══
+    """══ بوابة السلك v16.3.0 → v17.3.0 — اللوحة النهائية قبل الإرسال ══
 
     لكل زر: نص غير فارغ + رابط يمر is_safe_button_url + سقف النص 64 +
     منع التكرار (نص، رابط) — التكرار ينتج من مسارات إعادة بناء/إعادة
     إرسال البطاقة فيُزال هنا (شرط المواصفة الصريح).
     يعيد (اللوحة النظيفة، عدد المحذوف). buttons=None → (None, 0).
-    الزر المحذوف لا يمنع إرسال التنبيه — الأزرار الصالحة تبقى كما هي."""
+    الزر المحذوف لا يمنع إرسال التنبيه — الأزرار الصالحة تبقى كما هي.
+
+    v17.3.0 (نظام الردود الإدارية — المرحلة 3): زر callback_data (بلا url)
+    يُعترف به كنوع ثالث صالح: نص غير فارغ + بيانات 1..64 بايت (حد تيليجرام
+    المعلن) + منع تكرار (نص، cb:بيانات). مسار أزرار URL يبقى حرفياً كما
+    كان — لا تغيير في التعقيم الخاص بالزرين الحاليين (مراسلة/القروب)؛ هذه
+    إضافة نوع معترف به فقط، وبونها زر الرد يُحذف من كل تنبيه (نتيجة
+    تدقيق المرحلة صفر)."""
     if buttons is None:
         return None, 0
     dropped = 0
@@ -220,6 +227,31 @@ def sanitize_alert_buttons(buttons: Any) -> Tuple[Optional[List[List[Dict[str, A
                 try:
                     txt = str(btn.get("text") or "").strip()
                     url = str(btn.get("url") or "").strip()
+
+                    # ══ v17.3.0: زر callback (بلا url) — نص + بيانات ≤64B ══
+                    if not url and btn.get("callback_data"):
+                        try:
+                            cb_raw = btn.get("callback_data")
+                            if isinstance(cb_raw, (bytes, bytearray)):
+                                cb = cb_raw.decode("utf-8", "ignore")
+                            else:
+                                cb = str(cb_raw)
+                            cb = cb.strip()
+                        except Exception:
+                            dropped += 1
+                            continue
+                        if not txt or not cb or len(cb.encode("utf-8")) > 64:
+                            dropped += 1
+                            continue
+                        key = (txt, f"cb:{cb}")
+                        if key in seen:
+                            dropped += 1
+                            continue
+                        seen.add(key)
+                        clean_row.append({"text": txt[:64], "callback_data": cb})
+                        continue
+                    # ══ نهاية v17.3.0 — مسار URL كما هو حرفياً ══
+
                     if not txt or not is_safe_button_url(url):
                         dropped += 1
                         continue
