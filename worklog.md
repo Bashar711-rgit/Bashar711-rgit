@@ -1309,3 +1309,46 @@ PostgreSQL الدائمة: **عادت ومُثبتة** (اتصال + كتابة 
 
 ### الحالة الختامية
 المراقبة: **3/3**. التنبيهات: **بأزرار كاملة** عبر البوت الإنتاجي القديم @alzariqi711r_bot، العضوية admin مثبتة، إرسال حي مؤكد بالأزرار. كل متطلبات المالك الثلاثة (فحص الحسابات + زر مراسلة + زر القروب) منفذة ومُثبتة.
+
+---
+
+## 2026-11-28 (14:25–14:56 UTC) — v18 وحدة إدارة الحسابات الاحترافية: منفذة ومختبرة حيّاً
+
+### المطلوب (المالك) والمُنجز
+وحدة إدارة حسابات Telegram كاملة داخل اللوحة — قائمة غنية + ربط + إدارة + تفاصيل + مراقبة/تحكم + بحث وفلاتر + إحصائيات + أمان + API + استمرارية.
+
+### قاعدة البيانات (Supabase PostgreSQL — additive بلا فقدان)
+- panel_accounts: +7 أعمدة (description, role, processing_status, last_active_at, last_connected_at, last_disconnected_at, reconnect_attempts) — 16→23 عموداً، الصفوف 2 محفوظة (تحقق قبل/بعد).
+- جدول جديد account_activity_log (id, account_kind, row_id, prefix, phone_masked, event, detail, source, created_at) + 3 indexes.
+- UNIQUE(phone) وidx_panel_accounts_status موجودة مسبقاً — لم تكرر.
+
+### Backend المحرك (dashboard/api.py + server.py — service gate)
+- 6 مسارات /service/accounts/: overview (القائمة الغنية الموحدة env+panel + stats + engine)، detail (4 أقسام)، activity (pagination حقيقية من account_activity_log)، stats24 (توزيع + نشاط 24h من alerts الحقيقية + per_account)، action (toggle/stop/reconnect/test/set_main/set_priority/set_description — toggle/reconnect عبر جسر طويل 170s)، export (أعمدة آمنة حصراً).
+- database.py: get_panel_accounts/get_panel_account تشمل الأعمدة الجديدة؛ update_panel_account +9 معاملات اختيارية متوافقة خلفياً.
+- كتابة أحداث نشاط فشل-آمن (_aal) بعد كل إجراء ناجح.
+- إصلاحان أثناء الاختبار الحي: detail يقرأ الأعمدة الجديدة من الصف مباشرة؛ استبدال _fetchval (غير موجودة أصلاً في database.py!) بـ_fetchone — جذر فشل قراءة صامت.
+
+### Frontend اللوحة (dashboard-next — 8 ملفات جديدة + 4 معدلة)
+- routes: overview/detail/activity/stats/action/export (withApi: viewer قراءة / admin أفعال، Zod strict، rate limits، logAudit).
+- lib/bot/accounts-flow.ts: +6 دوال فوق engineCall.
+- app/bot/accounts/page.tsx: وحدة كاملة (بطاقات إحصائية، مخطط SVG نشاط 24h، توزيع حالات، بحث/فلاتر/ترتيب، pagination، جدول غني، إجراءات مع تأكيد، نافذة تفاصيل 5 أقسام، سجل نشاط، تصدير، تحديث تلقائي، وضع المحرك النائم صادق) — معالج الربط الحقيقي محفوظ حرفياً.
+- tsc --noEmit نظيف، eslint ملفات الوحدة صفر مشاكل.
+
+### الاختبارات الحية (الإنتاج الفعلي)
+- حماية: بلا مفتاح → 403 (محرك) / 401 (لوحة) — كل المسارات.
+- overview: 3 حسابات حية (env+2 panel) بكل الحقول الجديدة؛ stats صحيحة.
+- detail panel#6 + env ACCOUNT_3: الأقسام كاملة.
+- إجراءات ناجحة فعلياً: set_priority(9)، set_description، **test عبر get_me حي** (هوية تحققت)، toggle بلا تغيير (منطق الحالة)، unknown → 400.
+- activity: total=2 (panel#6) و1 (env) — أحداث مكتوبة وقراءة من DB.
+- stats24: per_account من alerts الفعلية (16 تنبيه/24h)، activity24 12 شريحة.
+- export: أعمدة آمنة حصراً (فحص تسريب نظيف).
+- **استمرارية**: إعادة تشغيل كاملة → permanent:true، activity=2، description/priority بقيتا، monitors 3/3 حية.
+- Vercel: كل المسارات 401 بلا جلسة، POST→405 للمسارات GET، الصفحة 307→/login (حماية سليمة).
+
+### المتبقي الصادق
+- التحقق البصري الكامل للواجهة يتطلب جلسة مالك حي (لا بيانات دخول اختبارية متاحة) — tsc/lint/endpoints مثبتة.
+- أحداث حياة المراقب التلقائية (disconnects الفورية) لا تُسجل بعد في account_activity_log — تُسجل الآن أحداث الإجراءات من اللوحة؛ التوسعة مستقبلية دون لمس monitors.py الحي.
+- set_main على panel لا يغير main client التشغيلي للمحرك (يبقى env) — موثق برسالة صادقة داخل الـAPI.
+
+### الحالة الختامية
+الوحدة Production Ready: كل أزرارها متصلة بBackend فعلي، بيانات من DB حقيقية، أسرار محمية (session_encrypted/api_hash_encrypted غير قابلة للقراءة)، لا تأثير على بقية الأقسام (المسارات القديمة link/row/db لم تُلمس)، الحسابات الحية 3/3 لم تتعطل.
