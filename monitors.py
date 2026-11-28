@@ -221,6 +221,8 @@ from contact_target import (
     SENDER_LABEL as _SENDER_LABEL,
 )
 from reply_fix import get_reply_fixer as _get_reply_fixer
+# v17.3.0: بناء بيانات زر «رد» — حفظ السياق قبل الإرسال + الربط بعده
+from reply_buttons import build_open_callback as _build_reply_open_cb
 
 _SELF_SENDER_IDS: set = set()
 
@@ -3247,6 +3249,22 @@ class EnhancedAccountMonitor:
 
         alert_bot = getattr(self._bot_ref, "alert_bot", None) if self._bot_ref is not None else None
         if alert_bot is not None and getattr(alert_bot, "enabled", False):
+            # ══ v17.3.0: حفظ سياق التنبيه قبل إظهار زر «رد» ══
+            # فشل الحفظ أو غياب PostgreSQL = التنبيه بالزرين الأصليين فقط
+            # (شرط المواصفة §8 — لا توقف ولا تأثير على إرسال التنبيهات).
+            try:
+                _rcb_saved = await self.db.upsert_alert_reply_context(
+                    msg_hash, int(sender_id or 0),
+                    sender.get("username") if isinstance(sender, dict) else None,
+                    chat_id, message_id,
+                )
+                if _rcb_saved:
+                    data["_alert_reply_cb"] = _build_reply_open_cb(msg_hash)
+            except Exception as _rc_err:
+                logger.debug(
+                    f"reply-context save skipped [{account_name}]: "
+                    f"{type(_rc_err).__name__} — زر الرد لن يُرفق"
+                )
             try:
                 _ok, _method, _reason = await alert_bot.send(
                     data, analysis,
@@ -3283,6 +3301,16 @@ class EnhancedAccountMonitor:
                             f"Alert WAS delivered via AlertBot but post-send recording failed "
                             f"[{account_name}] msg_hash={msg_hash}: "
                             f"{type(_bot_rec_err).__name__}: {str(_bot_rec_err)[:150]} — NOT resending (v13 RC-2)"
+                        )
+                    # ══ v17.3.0: ربط سياق الرد بـ alerts.id الفعلي + رسالة التنبيه ══
+                    # بعد إدراج سجل alerts (فشله صامت — القراءة بمفتاح hash دائماً)
+                    try:
+                        await self.db.link_alert_reply_context(
+                            msg_hash, data.get("_alert_message_id"))
+                    except Exception as _link_err:
+                        logger.debug(
+                            f"reply-context link skipped [{account_name}]: "
+                            f"{type(_link_err).__name__}"
                         )
                     return True
                 try:
@@ -3325,6 +3353,15 @@ class EnhancedAccountMonitor:
                                 f"Alert VERIFIED-delivered but post-send recording failed "
                                 f"[{account_name}] msg_hash={msg_hash}: "
                                 f"{type(_ver_rec_err).__name__}: {str(_ver_rec_err)[:150]} — NOT resending (v13 RC-2)"
+                            )
+                        # ══ v17.3.0: ربط السياق بعد الإدراج (مسار التحقق) ══
+                        try:
+                            await self.db.link_alert_reply_context(
+                                msg_hash, data.get("_alert_message_id"))
+                        except Exception as _link_err:
+                            logger.debug(
+                                f"reply-context link skipped (verified) [{account_name}]: "
+                                f"{type(_link_err).__name__}"
                             )
                         return True
                     logger.info(
@@ -3571,6 +3608,15 @@ class EnhancedAccountMonitor:
                     f"[{account_name}] msg_hash={msg_hash}: "
                     f"{type(_fb_rec_err).__name__}: {str(_fb_rec_err)[:150]} — NOT resending (v13 RC-2)"
                 )
+            # ══ v17.3.0: ربط السياق بعد الإدراج (مسار الحسابات الاحتياطي —
+            # تنبيه بلا زر رد لأن حسابات المستخدمين لا تستقبل Callbacks) ══
+            try:
+                await self.db.link_alert_reply_context(msg_hash, None)
+            except Exception as _link_err:
+                logger.debug(
+                    f"reply-context link skipped (fallback) [{account_name}]: "
+                    f"{type(_link_err).__name__}"
+                )
             return True
         try:
             await self._record_sent_alert(
@@ -3585,6 +3631,14 @@ class EnhancedAccountMonitor:
                 f"Alert WAS delivered but post-send recording failed "
                 f"[{account_name}] msg_hash={msg_hash}: "
                 f"{type(_rec_err).__name__}: {str(_rec_err)[:150]} — NOT resending (v13 RC-2)"
+            )
+        # ══ v17.3.0: ربط السياق بعد الإدراج (مسار الحسابات الأساسي) ══
+        try:
+            await self.db.link_alert_reply_context(msg_hash, None)
+        except Exception as _link_err:
+            logger.debug(
+                f"reply-context link skipped (user tier) [{account_name}]: "
+                f"{type(_link_err).__name__}"
             )
         return True
 

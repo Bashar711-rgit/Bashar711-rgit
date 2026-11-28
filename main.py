@@ -1017,6 +1017,42 @@ class EnhancedTelegramBot:
         logger.info("Copy button callback handler registered")
 
     # ─── Contact-button handlers (v9.11 — زر «تواصل مع المرسل») ──────────────
+    def _resolve_reply_send_client(self, account_name: Any = None) -> Any:
+        """v17.3.0: حساب الإرسال لزر «رد» — قاعدة owner_account حرفياً
+        (reply_fix.py): الحساب الذي استقبل الرسالة الأصلية أولاً، وإن لم
+        يكن حياً → أول حساب مراقبة متصل (الوجهة sender_id لا تتغير).
+        يعيد عميل Telethon حياً أو None (فشل صادق — ميزة الرد وحدها)."""
+        try:
+            monitors = list(getattr(self, "monitors", None) or [])
+        except Exception:
+            return None
+
+        def _alive(mon: Any) -> bool:
+            try:
+                client = getattr(mon, "client", None)
+                return bool(
+                    mon is not None
+                    and getattr(mon, "is_connected", False)
+                    and client is not None
+                    and getattr(client, "is_connected", False)
+                )
+            except Exception:
+                return False
+
+        if account_name:
+            want = str(account_name).strip()
+            for m in monitors:
+                try:
+                    name = str((getattr(m, "account", None) or {}).get("name") or "").strip()
+                except Exception:
+                    continue
+                if name == want and _alive(m):
+                    return getattr(m, "client", None)
+        for m in monitors:
+            if _alive(m):
+                return getattr(m, "client", None)
+        return None
+
     def _note_alert_message(self, msg_id: Any, msg_hash: str) -> None:
         """سجّل موضع رسالة التنبيه/القائمة في المجموعة الهدف (خريطة محدودة).
 
@@ -2789,6 +2825,8 @@ class EnhancedTelegramBot:
                     token=getattr(CFG, "ALERT_BOT_TOKEN", None) or os.getenv("BOT_TOKEN"),
                     db=self.db,
                     target_chat_id=getattr(CFG, "TARGET_GROUP_ID", 0),
+                    # v17.3.0: حساب الإرسال لزر «رد» (owner_account ثم أي حساب حي)
+                    reply_client_resolver=self._resolve_reply_send_client,
                 )
                 if await _ui.start():
                     self.alert_ui_client = _ui

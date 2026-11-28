@@ -403,6 +403,47 @@ def build_alert_buttons(
     return [deduped] if deduped else []
 
 
+# ── v17.3.0: زر «رد» (نظام الردود الإدارية) ──
+# يُرفق حصراً في مسار البوت (Bot API / MTProto للبوت) — أزرار حسابات
+# المستخدمين لا تستقبل Callbacks أصلاً (قيد منصة موثق) فلا يُرفق لها.
+# إرفاقه مشروط بحفظ سياق التنبيه في قاعدة البيانات بنجاح (_reply_cb
+# على الحاوية built) — فشل الحفظ أو غياب PostgreSQL = تنبيه بالزرين
+# الأصليين فقط (لا توقف ولا تأثير على أي شيء قائم).
+_REPLY_BTN = "رد"
+
+
+def _append_reply_button(
+    kb: Optional[List[List[Dict[str, Any]]]], cb_data: Optional[str]
+) -> List[List[Dict[str, Any]]]:
+    """يضيف زر «رد» إلى آخر الصف الأول — الترتيب الصريح:
+    1. مراسلة/@username  2. القروب  3. رد
+    بلا cb_data → يعيد اللوحة كما هي. لوحة فارغة (بلا روابط أصلاً) تحصل
+    على زر الرد وحيداً — callback يعمل دائماً. cb_data فوق حد تيليجرام
+    64 بايت → لا زر (حماية صادقة)."""
+    try:
+        if not cb_data:
+            return kb or []
+        payload = str(cb_data).strip()
+        if not payload or len(payload.encode("utf-8")) > 64:
+            return kb or []
+        out = [list(row) for row in kb] if kb else []
+        first = out[0] if out else []
+        # منع التكرار (نص، cb) — مسارات إعادة البناء لا تضاعف الزر
+        if any(
+            b.get("text") == _REPLY_BTN and str(b.get("callback_data") or "") == payload
+            for b in first
+        ):
+            return out
+        first.append({"text": _REPLY_BTN, "callback_data": payload})
+        if out:
+            out[0] = first
+        else:
+            out = [first]
+        return out
+    except Exception:
+        return kb or []
+
+
 def _has_tg_user_button(built: Dict[str, Any]) -> bool:
     """هل صف الأزرار يحتوي زر «مراسلة» بنمط tg://user أو tg://openmessage؟
 
@@ -1133,9 +1174,15 @@ class AlertBot:
         صف الأزرار الموحد [ @username ][ جروب ] (v14.9.2).
         الزر بلا بيانات لا يُعرض إطلاقاً؛ include_user_button=False بعد
         رفض tg://user (يسقط زر المرسل فقط)؛ sanitize_tg=True بعد رفض
-        عام للوحة (يحذف أزرار tg:// ويبقي t.me الصالحة عالمياً)."""
+        عام للوحة (يحذف أزرار tg:// ويبقي t.me الصالحة عالمياً).
+        v17.3.0: زر «رد» يُ appended إلى آخر الصف (الترتيب: مراسلة،
+        القروب، رد) عند توفر cb_data صالح على الحاوية built — أُرفق
+        قبل بوابة السلك فتتحقق منه أيضاً؛ فشل أي شيء يعني بقاء الزرين
+        الأصليين كما هما (ميزة الرد وحدها تتأثر)."""
         kwargs = dict(built.get("button_kwargs") or {})
         kb = build_alert_buttons(include_user_button=include_user_button, **kwargs)
+        # ══ v17.3.0: زر «رد» (قبل البوابة — تتحقق منه مع البقية) ══
+        kb = _append_reply_button(kb, built.get("_reply_cb"))
         if sanitize_tg:
             kb = [
                 [b for b in row if not str(b.get("url") or "").startswith("tg://")]
@@ -1214,6 +1261,16 @@ class AlertBot:
             )
         except Exception as e:
             return False, "", f"build_error:{type(e).__name__}"
+
+        # ══ v17.3.0: زر «رد» — cb_data يمرره المسار المستدعي (monitors) ══
+        # فقط بعد نجاح حفظ سياق التنبيه في قاعدة البيانات؛ غيابه = التنبيه
+        # بالزرين الأصليين كما كان تماماً (شرط المواصفة §8: بلا حفظ لا زر).
+        try:
+            _reply_cb = data.get("_alert_reply_cb") if isinstance(data, dict) else None
+            if isinstance(_reply_cb, str) and _reply_cb.strip():
+                built["_reply_cb"] = _reply_cb.strip()
+        except Exception:
+            pass
 
         # ══ v12.0 unified_alerts: عقد سلامة البطاقة (مسار Bot API) ══
         # قبل أي payload: نص فارغ → فشل صادق (المستدعي يسجل ويسقط)؛
