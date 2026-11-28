@@ -468,6 +468,22 @@ def _sync_built_buttons(built: Dict[str, Any], payload: Dict[str, Any]) -> None:
         pass
 
 
+def _has_tg_scheme_button(built: Dict[str, Any]) -> bool:
+    """v16.4.0: هل تحتوي اللوحة المبنية زر tg:// (مراسلة بلا username)؟
+
+    القرار الحصري لمسار MTProto أولاً — زر tg://user?id يُرفض من Bot API
+    لأي مرسل لم يره البوت (BUTTON_USER_INVALID) بينما MTProto يخزّنه كما
+    هو. فشل القراءة = False (السلّم الحالي كما هو — فشل-آمن)."""
+    try:
+        for row in (built.get("buttons") or []):
+            for b in (row or []):
+                if str((b or {}).get("url") or "").startswith("tg://"):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
 # ══ v11.5 (مواصفة §16): سجل [ALERT] الموحد + عدادات السلالم ══
 # لوج تشخيصي واحد لكل تنبيه ناجح — يوضح أي مستوى من كل سلّم استُخدم.
 # بلا بيانات حساسة (لا هويات ولا روابط خام). فشل التسجيل لا يُسقط شيئاً.
@@ -479,12 +495,14 @@ def _emit_alert_log(
     buttons_dropped: bool = False,
     via_client: bool = False,
     reply_fix: str = "PENDING",
+    mtproto_first: bool = False,
 ) -> str:
     """يصنّف السلالم (T/N/B/V) من الحمولة الفعلية ويزيد العدادات ويسجل السطر.
 
-    تعيين صادق لواقع v11.5:
+    تعيين صادق لواقع v11.5 (T6 منذ v16.4.0 — ضمان الزرين):
       tier: T1 أول محاولة | T2 بعد إسقاط زر المراسلة | T3 بعد إسقاط
-            الأزرار كافة | T5 عبر العميل الحي (فشل Bot API).
+            الأزرار كافة | T5 عبر العميل الحي (فشل Bot API) | T6 عبر
+            العميل الحي أولاً (زر tg://user محفوظ — بلا فشل Bot API).
       name: N1 username | N2 tg://user (Bot API anchor) | N4 openmessage
             | N5 نص عادي.
       contact (v14.7.0 — من زر «مراسلة» المرفق فعلياً):
@@ -505,7 +523,9 @@ def _emit_alert_log(
                 name = "N2"
             elif getattr(tgt, "openmessage_url", None):
                 name = "N4"
-        if via_client:
+        if mtproto_first:
+            tier = "T6"
+        elif via_client:
             tier = "T5"
         elif buttons_dropped:
             tier = "T3"
@@ -1241,6 +1261,75 @@ class AlertBot:
         base_method = built["contact_method"]
         sender_dropped = False
         buttons_dropped = False
+
+        # ══ v16.4.0: ضمان الزرين «مراسلة» + «قروب» على كل تنبيه ══
+        # مرسل بلا username → زر المرسل tg://user?id → Bot API يرفض الحمولة
+        # (BUTTON_USER_INVALID — البوت لم يرَ المرسل قط) فكان التنبيه يُعاد
+        # بلا زر «مراسلة» (T2/B4 — 65 من 68 تنبيه في الإنتاج قبل الإصلاح).
+        # عميل البوت الحي (MTProto بنفس توكن البوت) يخزّن keyboardButtonUrl
+        # كما هي بلا فحص «هل رأى البوت المرسل» — يُرسل التنبيه بنفس النص
+        # والزرين أولاً؛ النقر يحل هوية المرسل لدى من يشترك معه بمجموعة
+        # (المالك وكل أعضاء المجموعات المرصودة).
+        # فشل MTProto (عميل غير حي/رفض/استثناء) → السلّم الحالي كما هو
+        # حرفياً: Bot API → إعادة بلا زر المرسل → حسابات المستخدمين.
+        try:
+            _mt_first = _has_tg_scheme_button(built)
+        except Exception:
+            _mt_first = False
+        if _mt_first and self._client is not None:
+            try:
+                _tgt = built.get("contact_target")
+                _rule = (analysis or {}).get("rule_tag") if isinstance(analysis, dict) else None
+                _pack = build_alert_entity_pack(
+                    built.get("display") or "",
+                    str(data.get("text") or ""),
+                    _tgt,
+                    rule_tag=_rule,
+                    sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
+                    msg_link=built.get("msg_link"),
+                )
+                # حزمة الإصلاح الذاتي — إن أُسقط كيان tg://user من الخادم
+                # (البوت لا يعرف المرسل) يُعدَّل التنبيه برابط الرسالة المصدر
+                # (نفس آلية v11.3 في مسار T5 الاحتياطي).
+                _heal_pack = None
+                _heal_url = str(built.get("msg_link") or "").strip()
+                if _heal_url and _heal_url != "#":
+                    _hpack = build_alert_entity_pack(
+                        built.get("display") or "",
+                        str(data.get("text") or ""),
+                        _tgt,
+                        rule_tag=_rule,
+                        name_url_override=_heal_url,
+                        sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
+                        msg_link=built.get("msg_link"),
+                    )
+                    _heal_pack = (_hpack["plain_text"], _hpack.get("formatting_entities"))
+                if await self._client.send_buttons(
+                    _pack["plain_text"], built.get("buttons") or [],
+                    formatting_entities=_pack.get("formatting_entities"),
+                    heal_pack=_heal_pack,
+                ):
+                    # الزران وصلا معاً (زر tg://user محفوظ) — بلا فشل Bot API
+                    _contact_metric("t5_buttons_delivered")
+                    _contact_metric("mtproto_first_delivered")
+                    method = base_method
+                    _contact_metric(
+                        "contact_button_success" if method in ("username", "mention_button")
+                        else "contact_button_failure"
+                    )
+                    self.last_tier = "T6"
+                    _emit_alert_log(built, method, via_client=True, mtproto_first=True)
+                    logger.info(
+                        "🤖 Alert delivered via AlertBotClient (mtproto-first, "
+                        "buttons guarantee v16.4.0 — tg:// contact button "
+                        f"preserved) | contact_method={method}"
+                    )
+                    return True, method, ""
+            except Exception as _mf_err:
+                logger.debug(
+                    f"mtproto-first skipped: {type(_mf_err).__name__} — "
+                    "falling back to the Bot API ladder unchanged"
+                )
 
         # ══ v11.7.1 (إصلاح 3): pre-heal عبر الذاكرة السلبية ══
         # BUTTON_USER_INVALID معروف مسبقاً لهذا المرسل → لا إرسال مهدور:
