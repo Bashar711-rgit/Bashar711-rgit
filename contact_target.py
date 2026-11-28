@@ -155,6 +155,9 @@ _METRIC_KEYS = (
     "membership_precheck_run",      # فحوصات العضوية الاستباقية قبل الإرسال
     "membership_precheck_heal",     # مرات فقدان العضوية المكتشفة → إصلاح فوري
     "t5_buttons_delivered",         # تنبيهات سلّم T5 (MTProto البوت) بأزرار فعلية
+    # ══ v16.4.0: ضمان الزرين — MTProto أولاً لمرسل بلا username ══
+    "mtproto_first_delivered",      # تنبيهات T6 — الزران معاً بلا فشل Bot API
+    "tier_T6",                      # عداد سلّم T6 (MTProto أولاً)
 )
 
 
