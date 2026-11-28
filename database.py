@@ -889,12 +889,15 @@ class EnhancedDatabase:
     # تُستدعى على الحلقة الرئيسية حصراً (عبر run_coroutine_threadsafe).
 
     async def get_panel_accounts(self) -> List[Dict[str, Any]]:
-        """كل حسابات اللوحة — أعمدة محددة فقط (بلا جلسة: لا تُفك بلا داعٍ)."""
+        """كل حسابات اللوحة — أعمدة محددة فقط (بلا جلسة: لا تُفك بلا داعٍ).
+        v18: تشمل أعمدة وحدة إدارة الحسابات الجديدة (وصف/دور/طوابع نشاط)."""
         try:
             return await self._fetchall(
                 "SELECT id, phone, display_name, username, tg_user_id, api_id, "
                 "api_hash_encrypted, session_encrypted, status, monitoring_enabled, "
-                "priority, is_main, last_error, created_at, updated_at "
+                "priority, is_main, last_error, description, role, processing_status, "
+                "last_active_at, last_connected_at, last_disconnected_at, "
+                "reconnect_attempts, created_at, updated_at "
                 "FROM panel_accounts ORDER BY id"
             )
         except Exception as e:
@@ -902,11 +905,14 @@ class EnhancedDatabase:
             return []
 
     async def get_panel_account(self, row_id: int) -> Optional[Dict[str, Any]]:
+        """v18: يشمل أعمدة وحدة إدارة الحسابات الجديدة (بلا جلسة ولا hash)."""
         try:
             return await self._fetchone(
                 "SELECT id, phone, display_name, username, tg_user_id, api_id, "
                 "api_hash_encrypted, session_encrypted, status, monitoring_enabled, "
-                "priority, is_main, last_error, created_at, updated_at "
+                "priority, is_main, last_error, description, role, processing_status, "
+                "last_active_at, last_connected_at, last_disconnected_at, "
+                "reconnect_attempts, created_at, updated_at "
                 "FROM panel_accounts WHERE id = ?",
                 (int(row_id),),
             )
@@ -984,6 +990,16 @@ class EnhancedDatabase:
         username: Optional[str] = None,
         display_name: Optional[str] = None,
         tg_user_id: Optional[int] = None,
+        # v18: حقول وحدة إدارة الحسابات — كلها اختيارية (متوافقة خلفياً)
+        description: Optional[str] = None,
+        role: Optional[str] = None,
+        processing_status: Optional[str] = None,
+        priority: Optional[int] = None,
+        is_main: Optional[int] = None,
+        last_active_at: Optional[float] = None,
+        last_connected_at: Optional[float] = None,
+        last_disconnected_at: Optional[float] = None,
+        reconnect_attempts: Optional[int] = None,
     ) -> bool:
         """تحديث جزئي دقيق — الحقول المطلوبة فقط (لا SELECT * ولا كتابة عمياء)."""
         sets: List[str] = []
@@ -1001,6 +1017,24 @@ class EnhancedDatabase:
             sets.append("display_name = ?"); params.append(str(display_name))
         if tg_user_id is not None:
             sets.append("tg_user_id = ?"); params.append(int(tg_user_id))
+        if description is not None:
+            sets.append("description = ?"); params.append(str(description)[:500])
+        if role is not None:
+            sets.append("role = ?"); params.append(str(role)[:40])
+        if processing_status is not None:
+            sets.append("processing_status = ?"); params.append(str(processing_status)[:40])
+        if priority is not None:
+            sets.append("priority = ?"); params.append(int(priority))
+        if is_main is not None:
+            sets.append("is_main = ?"); params.append(1 if is_main else 0)
+        if last_active_at is not None:
+            sets.append("last_active_at = ?"); params.append(float(last_active_at))
+        if last_connected_at is not None:
+            sets.append("last_connected_at = ?"); params.append(float(last_connected_at))
+        if last_disconnected_at is not None:
+            sets.append("last_disconnected_at = ?"); params.append(float(last_disconnected_at))
+        if reconnect_attempts is not None:
+            sets.append("reconnect_attempts = ?"); params.append(int(reconnect_attempts))
         if not sets:
             return False
         sets.append("updated_at = CURRENT_TIMESTAMP")

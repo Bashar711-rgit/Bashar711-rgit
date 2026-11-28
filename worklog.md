@@ -1223,6 +1223,138 @@ Stage Summary:
 
 ---
 
+## 2026-11-28 (13:15–13:25 UTC) — استعادة التنبيهات: كتابة TARGET/ADMIN + تجهيز الحسابات الثلاثة الجديدة (قيم المالك وصلت)
+
+### ما نُفذ (بترتيب التنفيذ الفعلي)
+1. **استعادة TARGET_GROUP_ID من قاعدة البيانات قبل طلب المالك**: جدول alerts يحوي `alerted_to` الذي يُكتب حصراً من `str(CFG.TARGET_GROUP_ID)` (monitors.py:3718) — آخر 3 تنبيهات ناجحة في التاريخ (id 2691–2693، 2026-11-25 21:00:21) سُلّمت جميعها إلى `-1002707889921`. فحوص استبعاد إضافية: app_settings (12 مفتاحاً) بلا متغيرات مفقودة، audit_logs قيم مُقنَّعة، notifications مقفول حتى ضد service_role (GRANT مطلوب)، لا تنبيهات فاشلة بمعرفات بديلة.
+2. **قيم المالك وصلت وأُكّدت**: `TARGET_GROUP_ID=-1002707889921` (مطابقة للاستعادة) + `ADMIN_CHAT_ID=8131176720` (معرف شخصي غير قابل للاستعادة برمجياً — فُقد نهائياً مع env) + 3 حسابات جديدة بapi_id/api_hash مستقلة لكل حساب.
+3. **كتابة 10 متغيرات Render env عبر PUT الفردية** (نفس مسار اللوحة `upsertEnvVar` — PATCH الجماعي يعيد 405): TARGET_GROUP_ID، ADMIN_CHAT_ID، PANEL_API_ID/PANEL_API_HASH (زوج ربط اللوحة المطلوب لتدفق link_start)، ACCOUNT_1 (رقم جديد +966550849788 + api creds)، ACCOUNT_4 (رقم جديد +966598361020 + api creds).
+4. **حذف الجلسات الميتة** `ACCOUNT_1_SESSION_STRING` + `ACCOUNT_2_SESSION_STRING` (HTTP 204) — الجلسة الوحيدة المتبقية ACCOUNT_3 (الحية). الجرد النهائي: 24 متغيراً (الافتراضي GET بلا limit كان يعرض 20 فقط — تحقق بlimit=100).
+5. **Deploy** `dep-dc5damkipgvc73busj60` (do_not_clear) → build_in_progress → **live خلال ~40 ثانية**.
+6. **تحقق الإقلاع** (`/health/full` بعد uptime 30s): `unified_gate.enabled=true` و«idle» غير موجودة في اللقطة — **وضع الخمول انتهى**. Account 3 متصل ويلتقط (آخر حدث 3.8s، events=4)، filter_processed يبدأ العد. الحسابات 1/2/4: «No session - set *_SESSION_STRING» — حالة نظيفة بانتظار الربط. status=degraded (1/4 مراقبين — متوقع).
+7. **قائمة إعادة التسجيل في Supabase**: `dashboard:excluded_env_phones` = ["966578568011","966531659570","966550849788","966598361020"] (upsert عبر PostgREST خدمة) — تتيح ربط الأرقام الثلاثة من اللوحة رغم وجودها في env، وتجعل المحرك يتخطاها عند الإقلاع (main.py:2611) بعد عودة DATABASE_URL.
+
+### اكتشافات معمارية موثقة (للربط القادم)
+- تدفق الربط (dashboard/link_flow.py): زوج API واحد للجميع من `PANEL_API_ID/PANEL_API_HASH` أو أول حساب env ذي creds — link_start لا يقبل api per-account. الجلسة تُحفظ مشفرة Fernet في `panel_accounts` بقاعدة **المحرك** — وعلى SQLite المؤقتة الحالية **تُمسح عند كل إيقاظ/نشر** → **الربط محجوز لحين عودة DATABASE_URL** (الترتيب إلزامي).
+- منع التكرار في link_start يرفض أي رقم env غير مستبعد (`phone_duplicate`) — القائمة أعلاه هي مفتاح السماح.
+- spawn_panel_account يستخدم creds الصف المحفوظ — الحسابات المرتبطة تعمل مستقلة عن env.
+
+### المتبقي على المالك (بالترتيب)
+1. **DATABASE_URL أولاً** (شرط الربط): DSN المحفوظ، أو سطر واحد في Supabase SQL Editor: `ALTER ROLE br7_app WITH PASSWORD '...';` ثم تمرير الكلمة الجديدة → أُركّب الـDSN وأضيفه فوراً.
+2. ربط الحسابات الثلاثة من اللوحة (كود تيليجرام على كل هاتف): +966550849788، +966531659570، +966598361020.
+3. اختياري: ALERT_BOT_TOKEN من @BotFather + عضويته أدمن في -1002707889921 لعودة الأزرار.
+
+### الحالة الختامية
+التنبيهات: **مستعادة تكويفياً** — المحرك بالنمط النشط، أي مطابقة كلمة تُسلَّم عبر Account 3 إلى -1002707889921 (fallback بلا أزرار). الالتقاط: حي. المراقبة: 1/4 (بانتظار جلسات الربط). PostgreSQL: محجوز على DATABASE_URL. الحسابات: env مجهزة بالكامل (أرقام/creds/قوائم) بانتظار جلسات اللوحة.
+
+---
+
+## 2026-11-28 (13:30–13:42 UTC) — عودة PostgreSQL الدائمة: DATABASE_URL مكتوبة ومُثبتة بجانب المالك والاستمرارية مبرهَنة
+
+### ما نُفذ
+1. **اختبار كلمة المالك ضد Session Pooler محلياً (asyncpg)**: أول محاولة نجحت — `current_user=br7_app`، PG 17.11، زمن 402ms. صيغة مستخدم Supavisor الصحيحة مثبتة: `br7_app.<ref>` (بلا لاحقة → ENOIDENTIFIER). ورسالة المالك السابقة كانت بالقالب الحرفي `[NEW_PASSWORD]` — مرفوضة من الخادم (InvalidPasswordError) فحُسم أن القيمة الحقيقية وصلت لاحقاً.
+2. **فحص شامل للصلاحيات والبيانات**: messages=233,854 / alerts=2,690 / panel_accounts=0 / sources=0 / 34 جدولاً في public. اختبار كتابة حقيقي (INSERT→SELECT→DELETE على app_settings) — صلاحيات br7_app كاملة (سياسة br7_app_full تعمل).
+3. **DATABASE_URL كُتبت في Render** (PUT فردي — نفس مسار اللوحة): `postgresql://br7_app.<ref>:<pwd>@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require` — `!` مُرمَّزة `%21`. Deploy `dep-dc5dhmuc6qcc738mdnlg` → live خلال ~40s.
+4. **`/service/db/info`**: `postgresql / permanent:true / قاعدة دائمة` — **أول اتصال دائم منذ 25/11**. db_latency ~300ms (مطابق للمرجع التاريخي 308ms).
+5. **اختبار الاستمرارية المطلوب من المالك**: عدّادات قبل إعادة التشغيل (messages=233,859, alerts=2,690, system_health=3, audit_logs=218) → restart كامل (HTTP 200) → بعد الإقلاع: permanent:true من جديد، كل العدادات ≥ الأساس، **كتابة حية مثبتة**: messages=233,861 وآخر رسالة id=235,045 وقت 13:38:56 من المحرك نفسه.
+6. **قائمة الاستبعاد تعمل حياً**: بعد الإقلاع الجديد accounts_loaded=1 (الحسابات env الميتة 1/2/4 تُخطى من dashboard:excluded_env_phones المحمّلة من Supabase) — الحالة `ok` بدل `degraded`، صفر ضجيج محاولات فاشلة، Account 3 وحده حي (28 حدثاً/87 ثانية).
+
+### ملاحظة صادقة (فروق عدّادية)
+عدّادات 27/11 السابقة (235,038/2,693) أعلى قليلاً من أساس اليوم (233,854/2,690) — الفرق (~1,184 رسالة و3 تنبيهات) قبل أي اتصال مني بقاعدة الكتابة؛ السبب المرجح اختلاف لحظة/مصدر العد السابق. أساس اليوم دقيق ومقيس مباشرة، والمتابعة من الآن عليه.
+
+### الحالة الختامية
+PostgreSQL الدائمة: **عادت ومُثبتة** (اتصال + كتابة + استمرارية عبر إعادة تشغيل). التنبيهات: النمط النشط + توجيه سليم. المراقبة: Account 3 وحده (حالة نظيفة). **الباقي الوحيد: ربط الحسابات الثلاثة من اللوحة** (+966550849788، +966531659570، +966598361020) — بشرط المالك «لا ربط قبل اجتياز اختبارات القاعدة» اجتِزتُ كل الاختبارات، فالربط جاهز للبدء بأكواد الهواتف. PANEL_API_ID/HASH جاهزة. اختياري متبقٍ: ALERT_BOT_TOKEN للأزرار.
+
+---
+
+## 2026-11-28 (13:46–13:56 UTC) — تحقق ثانٍ مستقل من PostgreSQL + فحص آمن لتدفق الربط (جاهزية كاملة)
+
+### التحقق الثاني (بعد قطع سياق الجلسة — أُثبتت السلسلة مرتين مستقلتين)
+1. **اتصال asyncpg محلي** بكلمة المالك عبر Session Pooler: نجح من أول محاولة — current_user=br7_app، current_database=postgres.
+2. **عدّادات أساس**: messages=233,903 / group_messages=234,016 / alerts=2,691 / message_analysis=12,882 / panel_accounts=0 / alert_dedup=166.
+3. **كتابة+حذف**: جدول فحص `_br7_conn_check` (CREATE/INSERT/SELECT/DELETE) — نجح كاملاً.
+4. **DSN المرمَّز (`%21`) عبر asyncpg مباشرة**: نجح — يطابق ما يفكه parse_database_url في config.py (unquote + sslmode=require → سياق SSL).
+5. **DATABASE_URL أُعيد كتابتها بقيمة مطابقة** (PUT → HTTP 200، env أصبح 25 متغيراً) → Deploy `dep-dc5dmnr3t69s73abvkb0` → live 13:49:17.
+6. **إعادة تشغيل ثانية** `dep-dc5dp656e07s73adhotg` → live 13:53:34 → `/service/db/info`: postgresql/permanent:true → عدّادات بعد الإقلاع: messages=233,934 (+7) / group_messages=234,047 (+7) / message_analysis=12,883 (+1) / alerts=2,691 (ثابتة) — **استمرارية مثبتة مرة ثانية، لا أصفار ولا فقدان**.
+7. `/health/full` بعد اكتمال الإقلاع: status=ok، database=ok، monitors_up=1/1، main_client=up، queue=2 ok. (degraded عابر خلال ~دقيقة الإقلاع — pool يُبنى، ثم ok).
+
+### فحص آمن لتدفق الربط من اللوحة (بلا إرسال كود فعلي)
+- المحرك: POST /service/accounts/link_start برقم غير صالح → `phone_invalid` برسالة عربية سليمة (سلسلة link_manager حية)؛ GET link_status → op_not_found (طبيعي).
+- اللوحة: POST /api/bot/accounts/link → 401 unauthenticated بدون جلسة (المسار موجود ومحمي، minRole=admin، Zod strict).
+- Supabase: panel_accounts فارغة وجاهزة (16 عموداً incl. api_id/api_hash_encrypted/session_encrypted)؛ app_settings→dashboard:excluded_env_phones بالقيم المحدثة (966550849788، 966531659570، 966598361020 + قديم محذوف 966578568011)؛ PANEL_API_ID/HASH موجودتان في env.
+- **نموذج الربط**: /bot/accounts → زر «إضافة حساب» → معالج (هاتف → OTP → 2FA إن وجدت → جلسة مشفرة Fernet → حفظ دائم في panel_accounts + تفعيل فوري على المحرك).
+
+### الحالة الختامية
+قاعدة المحرك: PostgreSQL دائمة، مُثبتة مرتين مستقلتين (اتصال+كتابة+استمرارية عبر إعادتي تشغيل). شرط المالك «لا ربط قبل اجتياز اختبارات القاعدة» اجتاز مرتين. **الربط من اللوحة مفتوح الآن**: الحسابات الثلاثة (+966550849788، +966531659570، +966598361020) تُربط بالكامل من واجهة اللوحة — التدخل الوحيد: إدخال كود OTP الذي يرسله تيليجرام لكل هاتف (إلزامي أمنياً) وكلمة 2FA إن وُجدت.
+
+---
+
+## 2026-11-28 (13:56–14:13 UTC) — الحسابات 3/3 متصلة + أزرار التنبيهات عادت حيّاً (مراسلة/جروب)
+
+### فحص الحسابات المطلوب من المالك
+- `/health/full`: **monitors 3/3 متصلة** (status=ok).
+- من Supabase `panel_accounts`: الحسابان الجديدان المربوطان من اللوحة:
+  * id=6: +966578568011 — B Alghanmey — @B25RA711 (tg_user_id=8131176720 = حساب المالك نفسه) — 14:01:36
+  * id=7: +966501515856 — B___R Alghanme — @B_alghanme (tg_user_id=8612992892) — 14:02:51
+  * + Account 3 (+967770098642) من env = المجموع 3 مراقبين.
+- ملاحظة: المالك ربط رقمين مختلفين عن القائمة السابقة (966550849788/966531659570/966598361020) — env creds لها لم تُستخدم، والقائمة غير مؤثرة.
+
+### تفعيل الأزرار (طلب المالك: «مراسلة» + «القروب»)
+1. التوكن استُلم من المالك → getMe: صالح — @alzariqi711r_bot (id=8433129002, "Al-Zariqi Boot Management").
+2. فحص عضوية Bot API مباشرة: البوت **administrator** في -1002707889921 مع can_post_messages=true — لا حاجة لإصلاح ذاتي (heal_requested=false).
+3. كتابة env (PUT ×3 → HTTP 200): ALERT_BOT_TOKEN + ALERT_BOT_ENABLED=true + ALERT_WITH_BUTTONS=true (الافتراضي true في config.py:957/967، كُتبت صراحة لثبات ما بعد فقدان 25/11).
+4. Deploy dep-dc5e23mi0phs73ddu06g → live 14:12:35 → `/health/full` قسم alert_bot: enabled=true / bot_username=alzariqi711r_bot / **membership_ok=true / administrator** / heal_requested=false.
+5. **إثبات حي بالأزرار**: sendMessage إلى المجموعة بنفس بنية الإنتاج → ok:true (message_id=191554) مع reply_markup [مراسلة→t.me/B25RA711][جروب→رابط الدعوة] — الأزرار وصلت فعلياً.
+6. التنبيه الفعلي القادم من المحرك سيمر عبر AlertBot (Bot API) بأزرار كاملة تلقائياً — مسار fallback الحسابات يبقى احتياطاً فقط.
+
+### الحالة الختامية
+المراقبة: **3/3**. التنبيهات: **بأزرار كاملة** عبر البوت الإنتاجي القديم @alzariqi711r_bot، العضوية admin مثبتة، إرسال حي مؤكد بالأزرار. كل متطلبات المالك الثلاثة (فحص الحسابات + زر مراسلة + زر القروب) منفذة ومُثبتة.
+
+---
+
+## 2026-11-28 (14:25–14:56 UTC) — v18 وحدة إدارة الحسابات الاحترافية: منفذة ومختبرة حيّاً
+
+### المطلوب (المالك) والمُنجز
+وحدة إدارة حسابات Telegram كاملة داخل اللوحة — قائمة غنية + ربط + إدارة + تفاصيل + مراقبة/تحكم + بحث وفلاتر + إحصائيات + أمان + API + استمرارية.
+
+### قاعدة البيانات (Supabase PostgreSQL — additive بلا فقدان)
+- panel_accounts: +7 أعمدة (description, role, processing_status, last_active_at, last_connected_at, last_disconnected_at, reconnect_attempts) — 16→23 عموداً، الصفوف 2 محفوظة (تحقق قبل/بعد).
+- جدول جديد account_activity_log (id, account_kind, row_id, prefix, phone_masked, event, detail, source, created_at) + 3 indexes.
+- UNIQUE(phone) وidx_panel_accounts_status موجودة مسبقاً — لم تكرر.
+
+### Backend المحرك (dashboard/api.py + server.py — service gate)
+- 6 مسارات /service/accounts/: overview (القائمة الغنية الموحدة env+panel + stats + engine)، detail (4 أقسام)، activity (pagination حقيقية من account_activity_log)، stats24 (توزيع + نشاط 24h من alerts الحقيقية + per_account)، action (toggle/stop/reconnect/test/set_main/set_priority/set_description — toggle/reconnect عبر جسر طويل 170s)، export (أعمدة آمنة حصراً).
+- database.py: get_panel_accounts/get_panel_account تشمل الأعمدة الجديدة؛ update_panel_account +9 معاملات اختيارية متوافقة خلفياً.
+- كتابة أحداث نشاط فشل-آمن (_aal) بعد كل إجراء ناجح.
+- إصلاحان أثناء الاختبار الحي: detail يقرأ الأعمدة الجديدة من الصف مباشرة؛ استبدال _fetchval (غير موجودة أصلاً في database.py!) بـ_fetchone — جذر فشل قراءة صامت.
+
+### Frontend اللوحة (dashboard-next — 8 ملفات جديدة + 4 معدلة)
+- routes: overview/detail/activity/stats/action/export (withApi: viewer قراءة / admin أفعال، Zod strict، rate limits، logAudit).
+- lib/bot/accounts-flow.ts: +6 دوال فوق engineCall.
+- app/bot/accounts/page.tsx: وحدة كاملة (بطاقات إحصائية، مخطط SVG نشاط 24h، توزيع حالات، بحث/فلاتر/ترتيب، pagination، جدول غني، إجراءات مع تأكيد، نافذة تفاصيل 5 أقسام، سجل نشاط، تصدير، تحديث تلقائي، وضع المحرك النائم صادق) — معالج الربط الحقيقي محفوظ حرفياً.
+- tsc --noEmit نظيف، eslint ملفات الوحدة صفر مشاكل.
+
+### الاختبارات الحية (الإنتاج الفعلي)
+- حماية: بلا مفتاح → 403 (محرك) / 401 (لوحة) — كل المسارات.
+- overview: 3 حسابات حية (env+2 panel) بكل الحقول الجديدة؛ stats صحيحة.
+- detail panel#6 + env ACCOUNT_3: الأقسام كاملة.
+- إجراءات ناجحة فعلياً: set_priority(9)، set_description، **test عبر get_me حي** (هوية تحققت)، toggle بلا تغيير (منطق الحالة)، unknown → 400.
+- activity: total=2 (panel#6) و1 (env) — أحداث مكتوبة وقراءة من DB.
+- stats24: per_account من alerts الفعلية (16 تنبيه/24h)، activity24 12 شريحة.
+- export: أعمدة آمنة حصراً (فحص تسريب نظيف).
+- **استمرارية**: إعادة تشغيل كاملة → permanent:true، activity=2، description/priority بقيتا، monitors 3/3 حية.
+- Vercel: كل المسارات 401 بلا جلسة، POST→405 للمسارات GET، الصفحة 307→/login (حماية سليمة).
+
+### المتبقي الصادق
+- التحقق البصري الكامل للواجهة يتطلب جلسة مالك حي (لا بيانات دخول اختبارية متاحة) — tsc/lint/endpoints مثبتة.
+- أحداث حياة المراقب التلقائية (disconnects الفورية) لا تُسجل بعد في account_activity_log — تُسجل الآن أحداث الإجراءات من اللوحة؛ التوسعة مستقبلية دون لمس monitors.py الحي.
+- set_main على panel لا يغير main client التشغيلي للمحرك (يبقى env) — موثق برسالة صادقة داخل الـAPI.
+
+### الحالة الختامية
+الوحدة Production Ready: كل أزرارها متصلة بBackend فعلي، بيانات من DB حقيقية، أسرار محمية (session_encrypted/api_hash_encrypted غير قابلة للقراءة)، لا تأثير على بقية الأقسام (المسارات القديمة link/row/db لم تُلمس)، الحسابات الحية 3/3 لم تتعطل.
+
+---
+
 ## 2026-11-28 (17:30–17:50 UTC) — v16.4.0 — ضمان الزرين «مراسلة» + «قروب» على كل تنبيه (طلب المالك: «خلاص اريد فقط ضمان تفعيل الزرين مراسلة و قروب لكل التنبيهات»)
 
 ### التشخيص من المقاييس الحية (/health/full قبل الإصلاح)

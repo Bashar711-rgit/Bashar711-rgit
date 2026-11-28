@@ -19,7 +19,7 @@ type Caps = { areas: Record<string, Array<{ id: string; title: string; mode: str
 
 const SECTIONS: Array<{ href: string; label: string; desc: string }> = [
   { href: '/bot/control', label: 'التحكم بالتشغيل', desc: 'أوامر المحرك — حي/مثابر/عقد' },
-  { href: '/bot/accounts', label: 'الحسابات', desc: 'حسابات Telethon التشغيلية' },
+  { href: '/bot/accounts', label: 'الحسابات', desc: 'إدارة احترافية: إحصائيات حية + أفعال فورية + سجل نشاط + تصدير' },
   { href: '/bot/sources', label: 'مصادر المراقبة', desc: 'إدارة كاملة حية + CSV' },
   { href: '/bot/keywords', label: 'الكلمات المفتاحية', desc: 'سجل المحرك الكامل' },
   { href: '/bot/engine', label: 'محرك التصفية', desc: 'المراحل والملفات والاختبار' },

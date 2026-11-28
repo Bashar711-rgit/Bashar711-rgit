@@ -189,11 +189,11 @@ export function TextArea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
   );
 }
 
-export function Modal({ open, title, children, onClose }: { open: boolean; title: string; children: React.ReactNode; onClose: () => void }) {
+export function Modal({ open, title, children, onClose, className }: { open: boolean; title: string; children: React.ReactNode; onClose: () => void; className?: string }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
-      <div className="w-full max-w-lg rounded-xl border border-panel-border bg-panel-surface p-4" onClick={(e) => e.stopPropagation()}>
+      <div className={`w-full ${className || 'max-w-lg'} rounded-xl border border-panel-border bg-panel-surface p-4`} onClick={(e) => e.stopPropagation()}>
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-bold">{title}</h3>
           <button onClick={onClose} className="text-panel-muted hover:text-panel-text" aria-label="إغلاق">✕</button>

@@ -24,6 +24,7 @@ import json as _json
 import os
 import re as _re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1948,6 +1949,492 @@ class DashboardAPI:
         await _audit(self.db, "dashboard.panel_rename", "panel_account", str(rid),
                      new_value=name)
         return {"ok": True}
+
+    # ═══════════════════════════════════════════════════════════════════
+    # v18: وحدة إدارة الحسابات الاحترافية (Accounts Module) — بوابة الخدمة
+    # قراءة حية + إجراءات + سجل نشاط + إحصائيات — كلها فوق البنية الموجودة
+    # (accounts_list + monitors stats + panel_accounts) بلا أي مسار مكرر.
+    # ═══════════════════════════════════════════════════════════════════
+
+    async def _aal(self, event: str, *, kind: str = "panel",
+                   row_id: Optional[int] = None, prefix: Optional[str] = None,
+                   phone_masked: Optional[str] = None,
+                   detail: Optional[str] = None,
+                   source: str = "dashboard") -> None:
+        """كتابة حدث نشاط حساب في account_activity_log — فشل-آمن كلي:
+        أي فشل كتابة لا يُعطّل العملية الأصلية إطلاقاً."""
+        try:
+            await self.db._execute(
+                "INSERT INTO account_activity_log "
+                "(account_kind, row_id, prefix, phone_masked, event, detail, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (str(kind)[:10], row_id, (str(prefix)[:32] if prefix else None),
+                 (str(phone_masked)[:32] if phone_masked else None),
+                 str(event)[:60],
+                 (_sanitize_detail(str(detail), 300) if detail else None),
+                 str(source)[:40]))
+            await self.db._commit()
+        except Exception as e:
+            try:
+                logger.debug(f"aal write skipped: {type(e).__name__}")
+            except Exception:
+                pass
+
+    async def _resolve_account(self, kind: str, row_id: Optional[int],
+                               prefix: Optional[str]) -> Tuple[Any, Optional[Dict[str, Any]]]:
+        """يعيد (item من accounts_list، row DB للpanel أو None) — يرفع 404 عند الغياب."""
+        base = await self.accounts_list()
+        for a in (base.get("items") or []):
+            if kind == "panel":
+                if a.get("kind") == "panel" and int(a.get("row_id") or 0) == int(row_id or -1):
+                    row = None
+                    try:
+                        row = await self.db.get_panel_account(int(row_id))
+                    except Exception:
+                        row = None
+                    return a, row
+            else:
+                if a.get("kind") == "env" and str(a.get("prefix") or "") == str(prefix or "\x00"):
+                    return a, None
+        raise DashboardHTTPError(404, {"error": "account_not_found"})
+
+    async def accounts_overview(self) -> Dict[str, Any]:
+        """القائمة الغنية الموحدة + إحصائيات مجمعة + هوية المحرك (عقد /overview)."""
+        base = await self.accounts_list()
+        now = time.time()
+        panel_rows: Dict[int, Dict[str, Any]] = {}
+        try:
+            for r in (await self.db.get_panel_accounts() or []):
+                panel_rows[int(r.get("id") or 0)] = dict(r)
+        except Exception:
+            pass
+        items_out: List[Dict[str, Any]] = []
+        for a in (base.get("items") or []):
+            x = dict(a)
+            mon = None
+            try:
+                mon = self._monitor_by_name(str(a.get("name") or ""))
+            except Exception:
+                mon = None
+            ev_ts = float(getattr(mon, "last_event_ts", 0.0) or 0.0)
+            if a.get("kind") == "panel":
+                row = panel_rows.get(int(a.get("row_id") or 0)) or {}
+                recon_attempts = int(row.get("reconnect_attempts") or 0)
+                recon = a.get("reconnect") or {}
+                if isinstance(recon, dict) and recon.get("attempts"):
+                    recon_attempts = max(recon_attempts, int(recon.get("attempts") or 0))
+                x["priority"] = row.get("priority") if row.get("priority") is not None else a.get("priority")
+                x["description"] = row.get("description")
+                x["role"] = row.get("role") or "monitor"
+                x["processing_status"] = row.get("processing_status")
+                x["last_active_at"] = (row.get("last_active_at") if row.get("last_active_at") is not None
+                                       else (now - a.get("last_event_age_s")) if a.get("last_event_age_s") else None)
+                x["last_connected_at"] = row.get("last_connected_at")
+                x["last_disconnected_at"] = row.get("last_disconnected_at")
+                x["reconnect_attempts"] = recon_attempts
+                x["created_at"] = _to_epoch(row.get("created_at"))
+                x["updated_at"] = _to_epoch(row.get("updated_at"))
+                x["last_error_at"] = _to_epoch(row.get("last_error_at")) or a.get("last_error_at")
+                stt = str(x.get("status") or "")
+                x["session_state"] = ("needs_relogin" if stt == "needs_relogin"
+                                      else "active_verified" if stt == "active"
+                                      else "stored_encrypted")
+            else:
+                x["description"] = None
+                x["role"] = "env"
+                x["processing_status"] = None
+                x["session_state"] = "env_session"
+                x["last_active_at"] = (now - a.get("last_event_age_s")) if a.get("last_event_age_s") else None
+                x["reconnect_attempts"] = int((a.get("reconnect") or {}).get("attempts") or 0)
+                x["created_at"] = None
+                x["updated_at"] = None
+            items_out.append(x)
+        connected = sum(1 for a in items_out if a.get("connected"))
+        stats = {
+            "total": len(items_out),
+            "active": sum(1 for a in items_out if a.get("status") == "active"),
+            "connected": connected,
+            "disconnected": len(items_out) - connected,
+            "stopped": sum(1 for a in items_out if a.get("status") == "stopped" or a.get("monitoring_enabled") is False),
+            "needs_relogin": sum(1 for a in items_out if a.get("status") == "needs_relogin"),
+            "error": sum(1 for a in items_out if a.get("status") == "error"),
+            "monitoring_on": sum(1 for a in items_out if a.get("monitoring_enabled") is not False),
+            "need_attention": sum(1 for a in items_out if a.get("status") in ("needs_relogin", "error")),
+        }
+        engine: Dict[str, Any] = {"version": None, "uptime_s": None, "boot_ts": None}
+        try:
+            from config import BOT_VERSION
+            engine["version"] = BOT_VERSION
+        except Exception:
+            pass
+        start_time = getattr(self.bot, "_start_time", None)
+        if start_time:
+            try:
+                engine["uptime_s"] = int(time.monotonic() - float(start_time))
+                engine["boot_ts"] = round(now - (time.monotonic() - float(start_time)), 1)
+            except Exception:
+                pass
+        return {"ok": True, "engine": engine, "items": items_out, "stats": stats}
+
+    async def accounts_detail(self, kind: str, row_id: Optional[int],
+                              prefix: Optional[str]) -> Dict[str, Any]:
+        """تفاصيل حساب موسعة — أقسام المواصفة (أساسي/اتصال/تشغيل/إحصائيات)."""
+        a, row = await self._resolve_account(kind, row_id, prefix)
+        now = time.time()
+        name = str(a.get("name") or "")
+        alerts24 = 0
+        alerts_total = 0
+        try:
+            acc_col = "account_name"
+            r1 = await self.db._fetchone(
+                f"SELECT COUNT(*) AS c FROM alerts WHERE {acc_col} = ?", (name,))
+            alerts_total = int((r1 or {}).get("c") or 0)
+            r2 = await self.db._fetchone(
+                f"SELECT COUNT(*) AS c FROM alerts WHERE {acc_col} = ? AND timestamp >= ?",
+                (name, now - 86400))
+            alerts24 = int((r2 or {}).get("c") or 0)
+        except Exception:
+            pass
+        basic: Dict[str, Any] = {
+            "account_id": (f"panel#{a.get('row_id')}" if kind == "panel" else a.get("prefix")),
+            "phone_masked": a.get("phone_masked"),
+            "telegram_user_id": a.get("tg_user_id"),
+            "username": a.get("username"),
+            "display_name": a.get("name"),
+            "description": (row or {}).get("description"),
+            "added_at": _to_epoch((row or {}).get("created_at")) if kind == "panel" else None,
+            "updated_at": _to_epoch((row or {}).get("updated_at")) if kind == "panel" else None,
+            "last_active": a.get("last_active_at"),
+        }
+        connection: Dict[str, Any] = {
+            "connection_status": ("متصلة" if a.get("connected") else "غير متصلة"),
+            "auth_status": a.get("status"),
+            "session_state": (a.get("session_state")
+                              or ("needs_relogin" if a.get("status") == "needs_relogin"
+                                  else "active_verified" if a.get("status") == "active"
+                                  else "stored_encrypted")),
+            "last_connected_at": (row or {}).get("last_connected_at") if kind == "panel" else None,
+            "last_disconnected_at": (row or {}).get("last_disconnected_at") if kind == "panel" else None,
+            "last_error": a.get("last_error"),
+            "last_error_at": a.get("last_error_at") or _to_epoch((row or {}).get("last_error_at")),
+            "terminal_error": a.get("terminal_error"),
+            "reconnect_attempts": a.get("reconnect_attempts"),
+            "reconnect_running": (a.get("reconnect") or {}).get("running"),
+            "reconnect_backoff_s": (a.get("reconnect") or {}).get("backoff_s"),
+            "membership": a.get("membership"),
+        }
+        runtime: Dict[str, Any] = {
+            "monitoring_enabled": a.get("monitoring_enabled"),
+            "priority": a.get("priority") if a.get("priority") is not None else (row or {}).get("priority"),
+            "is_main": a.get("is_main"),
+            "role": a.get("role") or (row or {}).get("role") or ("env" if kind == "env" else "monitor"),
+            "processing_status": a.get("processing_status") or (row or {}).get("processing_status"),
+            "monitor_up": self._monitor_by_name(name) is not None,
+        }
+        stats: Dict[str, Any] = {
+            "events_received": a.get("events_received"),
+            "messages_processed": a.get("messages_processed"),
+            "alerts_sent": a.get("alerts_sent"),
+            "alerts_db_total": int(alerts_total or 0),
+            "alerts_db_24h": int(alerts24 or 0),
+            "errors": a.get("errors"),
+            "send_errors": a.get("send_errors"),
+            "duplicates": a.get("duplicates"),
+            "rate_limited": a.get("rate_limited"),
+            "last_event_age_s": a.get("last_event_age_s"),
+        }
+        await _audit(self.db, "dashboard.account_detail", "account",
+                     str(basic.get("account_id") or ""))
+        return {"ok": True, "account": a, "sections": {
+            "basic": basic, "connection": connection,
+            "runtime": runtime, "stats": stats}}
+
+    async def accounts_activity(self, kind: str, row_id: Optional[int],
+                                prefix: Optional[str], limit: int = 20,
+                                offset: int = 0) -> Dict[str, Any]:
+        """سجل نشاط الحساب من account_activity_log — pagination حقيقية."""
+        limit = max(1, min(int(limit or 20), 50))
+        offset = max(0, int(offset or 0))
+        where = "account_kind = ?"
+        params: List[Any] = [str(kind)[:10]]
+        if kind == "panel":
+            where += " AND row_id = ?"
+            params.append(int(row_id or -1))
+        else:
+            where += " AND prefix = ?"
+            params.append(str(prefix or ""))
+        total = 0
+        try:
+            trow = await self.db._fetchone(
+                f"SELECT COUNT(*) AS c FROM account_activity_log WHERE {where}", tuple(params))
+            total = int((trow or {}).get("c") or 0)
+            rows = await self.db._fetchall(
+                f"SELECT id, event, detail, source, created_at FROM account_activity_log "
+                f"WHERE {where} ORDER BY created_at DESC, id DESC LIMIT {limit} OFFSET {offset}",
+                tuple(params))
+        except Exception:
+            rows = []
+        events = [{
+            "id": int(r.get("id") or 0),
+            "event": str(r.get("event") or ""),
+            "detail": r.get("detail"),
+            "source": r.get("source"),
+            "created_at": _to_epoch(r.get("created_at")),
+        } for r in (rows or [])]
+        return {"ok": True, "events": events, "total": total,
+                "has_more": (offset + len(events)) < total}
+
+    async def accounts_stats24(self) -> Dict[str, Any]:
+        """إحصائيات الوحدة: توزيع الحالات + نشاط 24h + لكل حساب — من DB الفعلية."""
+        ov = await self.accounts_overview()
+        items = ov.get("items") or []
+        now = time.time()
+        since = now - 86400
+        bucket = 7200  # 12 شريحة × ساعتان
+        # 1) تنبيهات 24h حسب الحساب (جدول alerts الفعلي — حقيقي منذ اليوم الأول)
+        alerts_rows: List[Dict[str, Any]] = []
+        try:
+            alerts_rows = await self.db._fetchall(
+                "SELECT timestamp, account_name FROM alerts WHERE timestamp >= ? LIMIT 5000",
+                (since,))
+        except Exception:
+            alerts_rows = []
+        alerts_by_account: Dict[str, int] = {}
+        alert_buckets: Dict[float, int] = {}
+        for r in (alerts_rows or []):
+            ts = float(r.get("timestamp") or 0)
+            nm = str(r.get("account_name") or "")
+            if nm:
+                alerts_by_account[nm] = alerts_by_account.get(nm, 0) + 1
+            b = int((ts - since) // bucket) if ts >= since else None
+            if b is not None:
+                alert_buckets[float(int(since // bucket) * bucket + b * bucket)] = \
+                    alert_buckets.get(float(int(since // bucket) * bucket + b * bucket), 0) + 1
+        # 2) أحداث الاتصال/الأخطاء 24h من سجل النشاط (يتراكم مع الاستخدام)
+        aal_rows: List[Dict[str, Any]] = []
+        try:
+            aal_rows = await self.db._fetchall(
+                "SELECT event, created_at FROM account_activity_log WHERE created_at >= ? LIMIT 3000",
+                (datetime.fromtimestamp(since, tz=timezone.utc),))
+        except Exception:
+            aal_rows = []
+        conn_b: Dict[float, int] = {}
+        disc_b: Dict[float, int] = {}
+        err_b: Dict[float, int] = {}
+        for r in (aal_rows or []):
+            ts = _to_epoch(r.get("created_at"))
+            if not ts:
+                continue
+            ev = str(r.get("event") or "")
+            b = float(int((ts - since) // bucket) * bucket + int(since // bucket) * bucket)
+            if ev in ("connected", "toggled_on", "spawned"):
+                conn_b[b] = conn_b.get(b, 0) + 1
+            elif ev in ("disconnected", "toggled_off", "stopped"):
+                disc_b[b] = disc_b.get(b, 0) + 1
+            elif ev in ("error", "test_failed", "reconnect_failed"):
+                err_b[b] = err_b.get(b, 0) + 1
+        activity24 = []
+        base_b = float(int(since // bucket) * bucket)
+        for i in range(12):
+            bk = base_b + i * bucket
+            activity24.append({
+                "bucket": bk,
+                "connected": conn_b.get(bk, 0),
+                "disconnected": disc_b.get(bk, 0),
+                "alerts": alert_buckets.get(bk, 0),
+                "errors": err_b.get(bk, 0),
+            })
+        per_account = [{
+            "name": str(a.get("name") or "?"),
+            "events": int(a.get("events_received") or 0),
+            "alerts": int(alerts_by_account.get(str(a.get("name") or ""), 0)),
+            "errors": int(a.get("errors") or 0),
+        } for a in items]
+        per_account.sort(key=lambda x: (x["events"] + x["alerts"] + x["errors"]), reverse=True)
+        distribution = ov.get("stats") or {}
+        engine_uptime_s = None
+        try:
+            engine_uptime_s = (ov.get("engine") or {}).get("uptime_s")
+        except Exception:
+            pass
+        return {"ok": True, "distribution": distribution,
+                "activity24": activity24, "per_account": per_account,
+                "uptime": {"engine_uptime_s": engine_uptime_s}}
+
+    async def accounts_action(self, kind: str, row_id: Optional[int],
+                              prefix: Optional[str], action: str,
+                              enable: Optional[bool] = None,
+                              value: Optional[Any] = None) -> Dict[str, Any]:
+        """تنفيذ إجراء واحد على حساب واحد — يعيد نتيجة صادقة مع رسالة عربية."""
+        a, row = await self._resolve_account(kind, row_id, prefix)
+        name = str(a.get("name") or "")
+        now = time.time()
+        act = str(action or "").strip().lower()
+
+        if act in ("set_main", "set_priority", "set_description") and kind != "panel":
+            return {"ok": True, "result": {"success": False,
+                    "message": "حسابات env تُدار من متغيرات Render — الإجراء متاح لحسابات اللوحة فقط"}}
+
+        if act == "test":
+            res = await self.account_test(name)
+            ok = bool(res.get("ok"))
+            await self._aal("test_ok" if ok else "test_failed", kind=kind, row_id=row_id,
+                            prefix=prefix, phone_masked=a.get("phone_masked"),
+                            detail=str(res.get("reason") or "") or None)
+            return {"ok": True, "result": {"success": ok,
+                    "message": ("الاتصال سليم — الهوية تحققت فعلياً" if ok
+                                else f"فشل اختبار الاتصال: {res.get('reason') or 'غير متصل'}"),
+                    "data": res}}
+
+        if act == "reconnect":
+            res = await self.account_reconnect(name)
+            ok = bool(res.get("ok"))
+            if kind == "panel":
+                try:
+                    if ok:
+                        await self.db.update_panel_account(int(row_id or 0), last_connected_at=now)
+                    ra = int((row or {}).get("reconnect_attempts") or 0)
+                    await self.db.update_panel_account(int(row_id or 0),
+                                                       reconnect_attempts=ra + (0 if ok else 1))
+                except Exception:
+                    pass
+            await self._aal("reconnect_ok" if ok else "reconnect_failed", kind=kind,
+                            row_id=row_id, prefix=prefix,
+                            phone_masked=a.get("phone_masked"),
+                            detail=str(res.get("reason") or "") or None)
+            return {"ok": True, "result": {"success": ok,
+                    "message": ("أُعيد الاتصال فعلياً" if ok
+                                else f"فشل إعادة الاتصال: {res.get('reason') or ''}"),
+                    "data": res}}
+
+        if kind == "env":
+            return {"ok": True, "result": {"success": False,
+                    "message": f"الإجراء {act} غير متاح لحسابات env — تُدار من متغيرات Render"}}
+
+        rid = int(row_id or 0)
+        if act == "toggle":
+            en = bool(enable if enable is not None else True)
+            cur = bool(int((row or {}).get("monitoring_enabled") or 0))
+            if en and not cur:
+                row2 = dict(row or {})
+                row2["monitoring_enabled"] = 1
+                res = await self.bot.spawn_panel_account(row2)
+                ok = bool((res or {}).get("ok")) if isinstance(res, dict) else bool(res)
+                await self.db.update_panel_account(rid, monitoring_enabled=True)
+                if ok:
+                    await self.db.update_panel_account(rid, last_connected_at=now,
+                                                       last_active_at=now)
+                await self._aal("toggled_on" if ok else "spawn_failed", kind=kind,
+                                row_id=rid, phone_masked=a.get("phone_masked"),
+                                detail=None if ok else str(res))
+                return {"ok": True, "result": {"success": ok,
+                        "message": ("فُعّلت المراقبة وبدأ الحساب فعلياً" if ok
+                                    else f"فشل تشغيل المراقب: {res}"), "data": res}}
+            if not en and cur:
+                res = await self.bot.stop_panel_account(rid)
+                await self.db.update_panel_account(rid, monitoring_enabled=False,
+                                                   last_disconnected_at=now)
+                await self._aal("toggled_off", kind=kind, row_id=rid,
+                                phone_masked=a.get("phone_masked"))
+                return {"ok": True, "result": {"success": True,
+                        "message": "أُوقفت المراقبة — الجلسة المحفوظة لم تُمس",
+                        "data": res}}
+            return {"ok": True, "result": {"success": True,
+                    "message": "الحساب في الحالة المطلوبة أصلاً (لا تغيير)"}}
+
+        if act == "stop":
+            res = await self.bot.stop_panel_account(rid)
+            await self.db.update_panel_account(rid, monitoring_enabled=False,
+                                               last_disconnected_at=now)
+            await self._aal("stopped", kind=kind, row_id=rid,
+                            phone_masked=a.get("phone_masked"))
+            return {"ok": True, "result": {"success": True,
+                    "message": "أُوقف الحساب دون حذف أي بيانات", "data": res}}
+
+        if act == "set_main":
+            old = await self.db._fetchall(
+                "SELECT id FROM panel_accounts WHERE is_main = 1")
+            for r in (old or []):
+                try:
+                    await self.db.update_panel_account(int(r.get("id") or 0), is_main=0)
+                except Exception:
+                    pass
+            await self.db.update_panel_account(rid, is_main=1)
+            await self._aal("set_main", kind=kind, row_id=rid,
+                            phone_masked=a.get("phone_masked"))
+            return {"ok": True, "result": {"success": True,
+                    "message": "عُيّن الحساب رئيسياً في panel_accounts — الأثر التشغيلي للرئاسة في المحرك يبقى لحسابات env",
+                    "data": {"previous_main": [r.get("id") for r in (old or [])]}}}
+
+        if act == "set_priority":
+            try:
+                pv = int(value)
+            except (TypeError, ValueError):
+                raise DashboardHTTPError(400, {"error": "invalid_priority"})
+            pv = max(0, min(100, pv))
+            await self.db.update_panel_account(rid, priority=pv)
+            await self._aal("set_priority", kind=kind, row_id=rid,
+                            phone_masked=a.get("phone_masked"), detail=str(pv))
+            return {"ok": True, "result": {"success": True,
+                    "message": f"عُدّلت الأولوية إلى {pv}", "data": {"priority": pv}}}
+
+        if act == "set_description":
+            desc = str(value or "").strip()[:500]
+            await self.db.update_panel_account(rid, description=desc or None)
+            await self._aal("set_description", kind=kind, row_id=rid,
+                            phone_masked=a.get("phone_masked"), detail=desc or None)
+            return {"ok": True, "result": {"success": True,
+                    "message": "حُفظ الوصف فعلياً" if desc else "أُزيل الوصف"}}
+
+        raise DashboardHTTPError(400, {"error": "unknown_action"})
+
+    async def accounts_export(self, kind: str = "all",
+                              row_id: Optional[int] = None,
+                              prefix: Optional[str] = None) -> Dict[str, Any]:
+        """تصدير البيانات غير السرية حصراً — لا جلسات ولا hash ولا أرقام كاملة."""
+        ov = await self.accounts_overview()
+        safe_fields = ("kind", "row_id", "prefix", "name", "username", "tg_user_id",
+                       "phone_masked", "is_main", "priority", "monitoring_enabled",
+                       "status", "connected", "session_state", "events_received",
+                       "messages_processed", "alerts_sent", "errors", "send_errors",
+                       "duplicates", "rate_limited", "last_event_age_s", "role",
+                       "description", "processing_status", "last_active_at",
+                       "last_connected_at", "last_disconnected_at",
+                       "reconnect_attempts", "created_at", "updated_at")
+        out = []
+        for a in (ov.get("items") or []):
+            if kind == "panel" and a.get("kind") != "panel":
+                continue
+            if kind == "env" and a.get("kind") != "env":
+                continue
+            if kind == "panel" and row_id is not None and int(a.get("row_id") or -1) != int(row_id):
+                continue
+            if kind == "env" and prefix is not None and str(a.get("prefix") or "") != str(prefix):
+                continue
+            out.append({k: a.get(k) for k in safe_fields})
+        return {"ok": True, "export": {"accounts": out},
+                "generated_at": time.time()}
+
+
+def _to_epoch(v: Any) -> Optional[float]:
+    """تحويل قيمة زمنية (epoch/datetime/ISO string) إلى epoch seconds — None عند الغياب."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            f = float(v)
+            return f if f > 0 else None
+        except (TypeError, ValueError):
+            return None
+    try:
+        if isinstance(v, datetime):
+            return v.timestamp() if v.tzinfo else v.replace(tzinfo=timezone.utc).timestamp()
+        s = str(v).strip()
+        if not s:
+            return None
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
 
 
 def _cfg() -> Any:

@@ -1384,6 +1384,128 @@ def setup_dashboard(app: web.Application, bot: Any) -> None:
     r.add_post("/service/accounts/row/toggle", svc_row_toggle)
     r.add_post("/service/accounts/row/stop", svc_row_stop)
 
+    # ═══ v18: وحدة إدارة الحسابات الاحترافية — بوابة خدمة للوحة Vercel ═══
+    async def svc_accounts_overview(request: web.Request) -> web.Response:
+        g = await _svc_guard(request)
+        if g:
+            return g
+        try:
+            return _json(await _bridge_call(lambda: api.accounts_overview()))
+        except _BridgeError as e:
+            return _json(e.payload, e.status)
+
+    async def svc_accounts_detail(request: web.Request) -> web.Response:
+        g = await _svc_guard(request)
+        if g:
+            return g
+        try:
+            kind = str(request.query.get("kind") or "panel").strip().lower()
+            if kind not in ("panel", "env"):
+                return _json({"ok": False, "error": "invalid_kind"}, 400)
+            rid = int(request.query.get("row_id")) if request.query.get("row_id") else None
+            pfx = request.query.get("prefix") or None
+            if kind == "panel" and rid is None:
+                return _json({"ok": False, "error": "row_id_required"}, 400)
+            if kind == "env" and not pfx:
+                return _json({"ok": False, "error": "prefix_required"}, 400)
+            return _json(await _bridge_call(
+                lambda: api.accounts_detail(kind, rid, pfx)))
+        except _BridgeError as e:
+            return _json(e.payload, e.status)
+        except (TypeError, ValueError):
+            return _json({"ok": False, "error": "invalid_params"}, 400)
+
+    async def svc_accounts_activity(request: web.Request) -> web.Response:
+        g = await _svc_guard(request)
+        if g:
+            return g
+        try:
+            kind = str(request.query.get("kind") or "panel").strip().lower()
+            if kind not in ("panel", "env"):
+                return _json({"ok": False, "error": "invalid_kind"}, 400)
+            rid = int(request.query.get("row_id")) if request.query.get("row_id") else None
+            pfx = request.query.get("prefix") or None
+            limit = min(max(int(request.query.get("limit") or 20), 1), 50)
+            offset = max(int(request.query.get("offset") or 0), 0)
+            if kind == "panel" and rid is None:
+                return _json({"ok": False, "error": "row_id_required"}, 400)
+            if kind == "env" and not pfx:
+                return _json({"ok": False, "error": "prefix_required"}, 400)
+            return _json(await _bridge_call(
+                lambda: api.accounts_activity(kind, rid, pfx, limit, offset)))
+        except _BridgeError as e:
+            return _json(e.payload, e.status)
+        except (TypeError, ValueError):
+            return _json({"ok": False, "error": "invalid_params"}, 400)
+
+    async def svc_accounts_stats24(request: web.Request) -> web.Response:
+        g = await _svc_guard(request)
+        if g:
+            return g
+        try:
+            return _json(await _bridge_call(lambda: api.accounts_stats24()))
+        except _BridgeError as e:
+            return _json(e.payload, e.status)
+
+    async def svc_accounts_action(request: web.Request) -> web.Response:
+        g = await _svc_guard(request)
+        if g:
+            return g
+        body = await _svc_body(request)
+        if body is None:
+            return _json({"ok": False, "error": "invalid_body"}, 400)
+        kind = str(body.get("kind") or "panel").strip().lower()
+        if kind not in ("panel", "env"):
+            return _json({"ok": False, "error": "invalid_kind"}, 400)
+        try:
+            rid = int(body.get("row_id")) if body.get("row_id") is not None else None
+        except (TypeError, ValueError):
+            return _json({"ok": False, "error": "invalid_row_id"}, 400)
+        pfx = body.get("prefix") or None
+        action = str(body.get("action") or "").strip().lower()
+        enable = body.get("enable")
+        value = body.get("value")
+        if kind == "panel" and rid is None:
+            return _json({"ok": False, "error": "row_id_required"}, 400)
+        if kind == "env" and not pfx:
+            return _json({"ok": False, "error": "prefix_required"}, 400)
+        # toggle/reconnect قد تتصل بتيليجرام فعلياً (spawn حتى 120s) — جسر طويل
+        try:
+            if action in ("toggle", "reconnect"):
+                res = await _bridge_call_long(
+                    lambda: api.accounts_action(kind, rid, pfx, action, enable, value),
+                    timeout=170.0)
+            else:
+                res = await _bridge_call(
+                    lambda: api.accounts_action(kind, rid, pfx, action, enable, value))
+            return _json(res)
+        except _BridgeError as e:
+            return _json(e.payload, e.status)
+
+    async def svc_accounts_export(request: web.Request) -> web.Response:
+        g = await _svc_guard(request)
+        if g:
+            return g
+        try:
+            kind = str(request.query.get("kind") or "all").strip().lower()
+            if kind not in ("all", "panel", "env"):
+                return _json({"ok": False, "error": "invalid_kind"}, 400)
+            rid = int(request.query.get("row_id")) if request.query.get("row_id") else None
+            pfx = request.query.get("prefix") or None
+            return _json(await _bridge_call(
+                lambda: api.accounts_export(kind, rid, pfx)))
+        except _BridgeError as e:
+            return _json(e.payload, e.status)
+        except (TypeError, ValueError):
+            return _json({"ok": False, "error": "invalid_params"}, 400)
+
+    r.add_get("/service/accounts/overview", svc_accounts_overview)
+    r.add_get("/service/accounts/detail", svc_accounts_detail)
+    r.add_get("/service/accounts/activity", svc_accounts_activity)
+    r.add_get("/service/accounts/stats24", svc_accounts_stats24)
+    r.add_post("/service/accounts/action", svc_accounts_action)
+    r.add_get("/service/accounts/export", svc_accounts_export)
+
     # v17.2.0: تنفيذ فوري على العملية الحارة + فحص مصادر + مقعد اختبار (§3.1/§3.2/§3.4/§3.5)
     r.add_post("/service/bot/ops", svc_bot_ops)
     r.add_post("/service/keywords/reload", svc_keywords_reload)
