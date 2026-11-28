@@ -2086,11 +2086,13 @@ class DashboardAPI:
         alerts_total = 0
         try:
             acc_col = "account_name"
-            alerts_total = await self.db._fetchval(
-                f"SELECT COUNT(*) FROM alerts WHERE {acc_col} = ?", (name,))
-            alerts24 = await self.db._fetchval(
-                f"SELECT COUNT(*) FROM alerts WHERE {acc_col} = ? AND timestamp >= ?",
+            r1 = await self.db._fetchone(
+                f"SELECT COUNT(*) AS c FROM alerts WHERE {acc_col} = ?", (name,))
+            alerts_total = int((r1 or {}).get("c") or 0)
+            r2 = await self.db._fetchone(
+                f"SELECT COUNT(*) AS c FROM alerts WHERE {acc_col} = ? AND timestamp >= ?",
                 (name, now - 86400))
+            alerts24 = int((r2 or {}).get("c") or 0)
         except Exception:
             pass
         basic: Dict[str, Any] = {
@@ -2163,8 +2165,9 @@ class DashboardAPI:
             params.append(str(prefix or ""))
         total = 0
         try:
-            total = int(await self.db._fetchval(
-                f"SELECT COUNT(*) FROM account_activity_log WHERE {where}", tuple(params)) or 0)
+            trow = await self.db._fetchone(
+                f"SELECT COUNT(*) AS c FROM account_activity_log WHERE {where}", tuple(params))
+            total = int((trow or {}).get("c") or 0)
             rows = await self.db._fetchall(
                 f"SELECT id, event, detail, source, created_at FROM account_activity_log "
                 f"WHERE {where} ORDER BY created_at DESC, id DESC LIMIT {limit} OFFSET {offset}",
