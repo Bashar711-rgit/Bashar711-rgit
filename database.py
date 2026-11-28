@@ -872,6 +872,44 @@ class EnhancedDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_panel_accounts_phone ON panel_accounts(phone);
             CREATE INDEX IF NOT EXISTS idx_panel_accounts_status ON panel_accounts(status);
+
+            -- v17.3.0: نظام الردود الإدارية (زر «رد») — المرحلة 1
+            -- المرجع: migrations/0007_admin_reply_buttons.sql — جداول مزدوجة
+            -- اللهجة هنا (الترجمة PG عبر _pg_translate_ddl)، والملف المرجعي
+            -- للتطبيق اليدوي على Supabase. لا يعدّل alerts ولا audit_logs.
+            CREATE TABLE IF NOT EXISTS reply_templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                text TEXT NOT NULL,
+                category TEXT DEFAULT '',
+                is_active BOOLEAN DEFAULT TRUE,
+                sort_order INTEGER DEFAULT 0,
+                created_by BIGINT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_reply_templates_active_sort ON reply_templates(is_active, sort_order, id);
+            CREATE TABLE IF NOT EXISTS alert_reply_context (
+                alert_id BIGINT PRIMARY KEY,
+                message_hash TEXT NOT NULL UNIQUE,
+                target_message_id BIGINT,
+                source_chat_id BIGINT NOT NULL,
+                source_message_id BIGINT,
+                sender_id BIGINT NOT NULL,
+                sender_username TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_alert_reply_context_sender ON alert_reply_context(sender_id);
+            CREATE TABLE IF NOT EXISTS reply_actions_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_id BIGINT REFERENCES alert_reply_context(alert_id) ON UPDATE CASCADE,
+                admin_user_id BIGINT NOT NULL,
+                admin_name TEXT,
+                template_id INTEGER REFERENCES reply_templates(id),
+                status TEXT NOT NULL CHECK (status IN ('pending','sent','failed','denied','duplicate')),
+                failure_reason TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_reply_actions_log_alert_created ON reply_actions_log(alert_id, created_at);
         """
         for stmt in stmts.split(";"):
             s = stmt.strip()
@@ -883,6 +921,282 @@ class EnhancedDatabase:
                 except Exception as stmt_err:
                     logger.error(f"_create_tables statement failed ({self.db_type}): {type(stmt_err).__name__}: {str(stmt_err)[:200]} | stmt={s[:120]}")
         await self._commit()
+        # v17.3.0: بذر الردود الجاهزة الأربعة — حرفياً كما في المواصفة
+        # (نفس نص migrations/0007_admin_reply_buttons.sql)، آمن للتكرار:
+        # العبارة المطابقة الموجودة لا تُكرر ولا تُعدَّل.
+        await self._seed_reply_templates()
+
+    # ═══ v17.3.0: نظام الردود الإدارية (زر «رد») — فشل-آمن بالكامل ═══════════
+    # كل الدوال لا ترفع استثناءات للمسار الحار — تنعكس النتيجة في القيمة
+    # المرجعة ويُسجل السبب في اللوج. غياب PostgreSQL = تعطيل ميزة الرد فقط
+    # (التنبيهات والأزرار الحالية تعمل كما هي).
+
+    _REPLY_SEED_ROWS: Tuple[Tuple[int, str], ...] = (
+        (1, "السلام عليكم\nتبشر نسوي لك بحث والدفع بعد الإنجاز."),
+        (2, "تبشر نسوي لك التقرير ب الكامل والدفع بعد الإنجاز ."),
+        (3, "السلام عليكم، تبشر ب السعد نسوي لك عرض تقديمي (برزنتيشن) شغل احترافي والدفع بعد الإنجاز..."),
+        (4, "السلام عليكم\nتبغي أحد يسوي لك سيكليف ما يهمك\nتبغي تشييك باركود عن طريق رقم هويتك ورمز الاجازة\nأو تنزلك الإجازة ب تطبيق صحتي موجود ...\nكم عندك غياب."),
+    )
+
+    async def _seed_reply_templates(self) -> None:
+        """بذر آمن للردود الأربعة — INSERT فقط حين يغيب النص المطابق حرفياً."""
+        try:
+            for order, txt in self._REPLY_SEED_ROWS:
+                await self._execute(
+                    "INSERT INTO reply_templates (text, category, is_active, sort_order) "
+                    "SELECT ?, '', ?, ? WHERE NOT EXISTS "
+                    "(SELECT 1 FROM reply_templates WHERE text = ?)",
+                    (txt, True, int(order), txt),
+                )
+            await self._commit()
+        except Exception as seed_err:
+            logger.warning(
+                f"reply_templates seed skipped ({type(seed_err).__name__}: "
+                f"{str(seed_err)[:120]}) — التخمين: الجدول غير موجود بعد (الترحيل اليدوي مطلوب)"
+            )
+
+    @staticmethod
+    def _reply_placeholder_id(message_hash: str) -> int:
+        """قيمة حجز alert_id قبل ولادة alerts.id (نتيجة تدقيق المرحلة صفر).
+
+        alerts.id يُدرج بعد الإرسال (add_alert_immediate) — السياق يُحفظ قبل
+        الإرسال بمفتاح message_hash، وقيمة الحجز = blake2b(64bit إيجابي) من
+        message_hash نفسه: حتمية (إعادة الحفظ للتنبيه نفسه = نفس القيمة)،
+        والتصادم مع SERIAL ids الحقيقية غير عملي. الربط اللاحق
+        (link_alert_reply_context) يستبدلها بـ alerts.id الفعلي.
+        الهاندلر يقرأ السياق بمفتاح message_hash دائماً — لا يقرأ قيمة الحجز.
+        """
+        try:
+            digest = hashlib.blake2b(
+                str(message_hash or "").encode("utf-8"), digest_size=8
+            ).digest()
+            value = int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
+            return value or 1
+        except Exception:
+            return 1
+
+    async def upsert_alert_reply_context(
+        self,
+        message_hash: str,
+        sender_id: int,
+        sender_username: Optional[str],
+        source_chat_id: int,
+        source_message_id: Optional[int],
+        target_message_id: Optional[int] = None,
+    ) -> bool:
+        """حفظ سياق التنبيه قبل إظهار زر «رد» — فشله يعني بقاء الزرين الأصليين.
+
+        ON CONFLICT (message_hash): إعادة الحفظ لنفس التنبيه تُحدّث الحقول
+        ولا تُكرر الصف (فريد لكل message_hash — نفس مفتاح جدول alerts الفريد).
+        """
+        try:
+            mh = str(message_hash or "").strip()
+            sid = int(sender_id or 0)
+            scid = int(source_chat_id or 0)
+            if not mh or sid <= 0 or scid == 0:
+                return False
+            aid = self._reply_placeholder_id(mh)
+            uname = str(sender_username or "").strip() or None
+            smid = int(source_message_id or 0) or None
+            tmid = int(target_message_id or 0) or None
+            await self._execute(
+                "INSERT INTO alert_reply_context "
+                "(alert_id, message_hash, target_message_id, source_chat_id, "
+                " source_message_id, sender_id, sender_username) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (message_hash) DO UPDATE SET "
+                "sender_id = EXCLUDED.sender_id, "
+                "sender_username = EXCLUDED.sender_username, "
+                "source_chat_id = EXCLUDED.source_chat_id, "
+                "source_message_id = EXCLUDED.source_message_id",
+                (aid, mh, tmid, scid, smid, sid, uname),
+            )
+            if self.db_type == "sqlite":
+                await self._commit()
+            return True
+        except Exception as e:
+            logger.warning(
+                f"upsert_alert_reply_context skipped ({type(e).__name__}: "
+                f"{str(e)[:120]}) — زر الرد لن يُرفق لهذا التنبيه"
+            )
+            return False
+
+    async def get_alert_id_by_hash(self, message_hash: str) -> Optional[int]:
+        """alerts.id الحقيقي لرسالة التنبيه (مفتاح message_hash الفريد)."""
+        try:
+            mh = str(message_hash or "").strip()
+            if not mh:
+                return None
+            row = await self._fetchone(
+                "SELECT id FROM alerts WHERE message_hash = ? LIMIT 1", (mh,)
+            )
+            if row and row.get("id"):
+                return int(row["id"])
+        except Exception as e:
+            logger.debug(f"get_alert_id_by_hash skipped: {type(e).__name__}")
+        return None
+
+    async def link_alert_reply_context(
+        self, message_hash: str, target_message_id: Optional[int] = None
+    ) -> Optional[int]:
+        """ربط السياق بـ alerts.id الحقيقي بعد الإدراج (فور الإيصال).
+
+        يعيد alerts.id عند نجاح الربط أو None (فشل صادق — الهاندلر يعتمد
+        على القراءة بمفتاح message_hash في كل الأحوال).
+        """
+        try:
+            mh = str(message_hash or "").strip()
+            if not mh:
+                return None
+            alert_id = await self.get_alert_id_by_hash(mh)
+            if not alert_id:
+                return None
+            tmid = int(target_message_id or 0) or None
+            await self._execute(
+                "UPDATE alert_reply_context "
+                "SET alert_id = ?, target_message_id = COALESCE(?, target_message_id) "
+                "WHERE message_hash = ?",
+                (int(alert_id), tmid, mh),
+            )
+            if self.db_type == "sqlite":
+                await self._commit()
+            return int(alert_id)
+        except Exception as e:
+            logger.debug(
+                f"link_alert_reply_context skipped ({type(e).__name__}: "
+                f"{str(e)[:120]}) — القراءة تتم بمفتاح message_hash دائماً"
+            )
+            return None
+
+    async def get_alert_reply_context(self, message_hash: str) -> Optional[Dict[str, Any]]:
+        """قراءة سياق التنبيه بمفتاح message_hash (مسار الهاندلر الحصري)."""
+        try:
+            mh = str(message_hash or "").strip()
+            if not mh:
+                return None
+            return await self._fetchone(
+                "SELECT alert_id, message_hash, target_message_id, source_chat_id, "
+                "source_message_id, sender_id, sender_username, created_at "
+                "FROM alert_reply_context WHERE message_hash = ? LIMIT 1",
+                (mh,),
+            )
+        except Exception as e:
+            logger.debug(f"get_alert_reply_context skipped: {type(e).__name__}")
+            return None
+
+    async def get_active_reply_templates(self) -> List[Dict[str, Any]]:
+        """الردود النشطة بالترتيب — تُقرأ من PostgreSQL عند كل فتح/صفحة (بلا كاش):
+        أي تعديل من اللوحة يظهر للمشرف في الضغطة التالية دون إعادة تشغيل."""
+        try:
+            return await self._fetchall(
+                "SELECT id, text, category, is_active, sort_order "
+                "FROM reply_templates WHERE is_active = TRUE "
+                "ORDER BY sort_order ASC, id ASC LIMIT 50"
+            )
+        except Exception as e:
+            logger.warning(f"get_active_reply_templates failed: {type(e).__name__}: {str(e)[:120]}")
+            return []
+
+    async def get_reply_template(self, template_id: int) -> Optional[Dict[str, Any]]:
+        try:
+            tid = int(template_id or 0)
+            if tid <= 0:
+                return None
+            return await self._fetchone(
+                "SELECT id, text, category, is_active, sort_order "
+                "FROM reply_templates WHERE id = ? LIMIT 1",
+                (tid,),
+            )
+        except Exception as e:
+            logger.debug(f"get_reply_template skipped: {type(e).__name__}")
+            return None
+
+    async def create_reply_action(
+        self,
+        alert_id: int,
+        admin_user_id: int,
+        admin_name: Optional[str] = None,
+        template_id: Optional[int] = None,
+        status: str = "pending",
+        failure_reason: Optional[str] = None,
+    ) -> Optional[int]:
+        """إنشاء سجل إجراء رد — يعيد id السجل أو None (فشل-آمن).
+
+        status ∈ pending|sent|failed|denied|duplicate (CHECK قاعدة البيانات
+        يحمي القيم أيضاً).
+        """
+        try:
+            st = str(status or "pending").strip().lower()
+            if st not in ("pending", "sent", "failed", "denied", "duplicate"):
+                return None
+            aid = int(alert_id or 0)
+            uid = int(admin_user_id or 0)
+            if aid <= 0 or uid <= 0:
+                return None
+            row = await self._fetchone(
+                "INSERT INTO reply_actions_log "
+                "(alert_id, admin_user_id, admin_name, template_id, status, failure_reason) "
+                "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                (
+                    aid,
+                    uid,
+                    (str(admin_name).strip()[:120] if admin_name else None),
+                    (int(template_id) if template_id else None),
+                    st,
+                    (str(failure_reason)[:300] if failure_reason else None),
+                ),
+            )
+            if row and row.get("id"):
+                return int(row["id"])
+        except Exception as e:
+            logger.debug(f"create_reply_action skipped: {type(e).__name__}: {str(e)[:120]}")
+        return None
+
+    async def finish_reply_action(
+        self, action_id: int, status: str, failure_reason: Optional[str] = None
+    ) -> bool:
+        """تحديث سجل الإجراء إلى النتيجة النهائية (sent/failed/denied/duplicate)."""
+        try:
+            st = str(status or "").strip().lower()
+            if st not in ("sent", "failed", "denied", "duplicate"):
+                return False
+            n = await self._execute_affected(
+                "UPDATE reply_actions_log SET status = ?, failure_reason = ? WHERE id = ?",
+                (st, (str(failure_reason)[:300] if failure_reason else None), int(action_id or 0)),
+            )
+            if self.db_type == "sqlite":
+                await self._commit()
+            return n > 0
+        except Exception as e:
+            logger.debug(f"finish_reply_action skipped: {type(e).__name__}")
+            return False
+
+    async def has_recent_pending_reply(self, alert_id: int, window_s: int = 90) -> bool:
+        """قفل Pending حديث لنفس التنبيه — منع الإرسال المكرر (استمرارية عبر
+        إعادة التشغيل: القفل في reply_actions_log وليس ذاكرة العملية فقط)."""
+        try:
+            aid = int(alert_id or 0)
+            if aid <= 0:
+                return False
+            window = max(5, int(window_s))
+            if self.db_type == "postgresql":
+                row = await self._fetchone(
+                    "SELECT 1 AS hit FROM reply_actions_log "
+                    "WHERE alert_id = ? AND status = 'pending' "
+                    "AND created_at > NOW() - (? * INTERVAL '1 second') LIMIT 1",
+                    (aid, window),
+                )
+            else:
+                row = await self._fetchone(
+                    "SELECT 1 AS hit FROM reply_actions_log "
+                    "WHERE alert_id = ? AND status = 'pending' "
+                    "AND created_at > datetime('now', ?) LIMIT 1",
+                    (aid, f"-{window} seconds"),
+                )
+            return bool(row)
+        except Exception as e:
+            logger.debug(f"has_recent_pending_reply skipped: {type(e).__name__}")
+            return False
 
     # ─── v14.10.0: Panel accounts store (اللوحة — جلسات مشفّرة) ────────────
     # كل الدوال فشل-آمنة: لا ترفع استثناءات للوحة — ترجع None/False/[].
