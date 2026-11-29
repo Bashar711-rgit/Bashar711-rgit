@@ -420,14 +420,16 @@ class TestCardV13:
         assert contact["url"] == "https://t.me/layan_l9"
 
     def test_8_view_button_linked_to_correct_source_public(self):
+        """v16.5.0: جروب → الرسالة داخل القروب (t.me/{u}/{id})."""
         built = build_alert_html(_data(chat_username="mygroup"))
         group_btn = next(b for b in built["buttons"][0] if b["text"] == "جروب")  # v14.9.2
-        assert group_btn["url"] == "https://t.me/mygroup"
+        assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"
 
     def test_8b_view_button_private_group(self):
+        """v16.5.0: جروب → الرسالة داخل القروب الخاصة (t.me/c/{inner}/{id})."""
         built = build_alert_html(_data(chat_username=None))
         group_btn = next(b for b in built["buttons"][0] if b["text"] == "جروب")  # v14.9.2
-        assert group_btn["url"] == f"https://t.me/c/{INNER}"
+        assert group_btn["url"] == f"https://t.me/c/{INNER}/{MSG_ID}"
 
     def test_9_no_fake_links_channel_sender(self):
         """قناة (sender_type=channel) → لا زر tg://user مُختلق."""

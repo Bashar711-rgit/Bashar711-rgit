@@ -66,9 +66,10 @@ GOLDEN = {
             '\nرابط الرساله : https://t.me/mygroup/123'
         ),
         # أزرار بوت التنبيهات: صف واحد بالتخطيط المرجعي
+        # v16.5.0: جروب → الرسالة داخل القروب (رابط الرسالة الحقيقي)
         "bot_buttons": [
             {"text": "@ahmed_99", "url": "https://t.me/ahmed_99"},
-            {"text": "جروب", "url": "https://t.me/mygroup"},
+            {"text": "جروب", "url": "https://t.me/mygroup/123"},
         ],
     },
     "S2_private_chat": {
@@ -82,7 +83,7 @@ GOLDEN = {
         "bot_buttons": [
             # بلا username: زر المرسل باسم الظاهر بنفس وسيلة الوصول (v14.9.3)
             {"text": "سارة", "url": "tg://user?id=777000222"},
-            {"text": "جروب", "url": "https://t.me/c/1234567890"},
+            {"text": "جروب", "url": "https://t.me/c/1234567890/456"},  # v16.5.0
         ],
     },
     "S3_no_username_hash": {
@@ -107,7 +108,7 @@ GOLDEN = {
         ),
         "bot_buttons": [
             {"text": "@user_x", "url": "https://t.me/user_x"},
-            {"text": "جروب", "url": "https://t.me/eng_group"},
+            {"text": "جروب", "url": "https://t.me/eng_group/789"},  # v16.5.0
         ],
     },
 }
@@ -325,8 +326,8 @@ class TestAlertRegression:
         row = edit_payload["reply_markup"]["inline_keyboard"][0]
         assert row[0]["url"] == "tg://user?id=777000222"  # بلا username: وسيلة الوصول البديلة (v14.9.3)
         assert row[0]["text"] == "سارة"
-        # زر جروب يفتح المجموعة المصدر (رابط القروب — لا رابط الرسالة)
-        assert "https://t.me/c/1234567890" in [b["url"] for b in row]
+        # زر جروب يقود رابط الرسالة داخل القروب (v16.5.0 — نفس وجهة سطر «رابط الرساله :»)
+        assert "https://t.me/c/1234567890/456" in [b["url"] for b in row]
         assert row[1]["text"] == "جروب"
 
     @pytest.mark.asyncio

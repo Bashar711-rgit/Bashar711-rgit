@@ -33,11 +33,12 @@ v14.5.1 (سابق):
 
 الطرق المحفوظة داخليًا (spec #4–#8):
     1. username         → https://t.me/{username}             (الأفضل)
-    2. temporary_link   → https://t.me/+{token}               (HTTPS مؤقت)
-    3. phone            → https://t.me/+{phone}               (HTTPS عند توفر الرقم)
-    4. openmessage      → tg://openmessage?user_id={id}        (قد يُرفض)
-    5. user_id          → tg://user?id={id}                    (قد يُرفض)
-"""
+    2. user_id          → tg://user?id={id}                    (يعمل لدى من يشترك مع المرسل)
+    3. openmessage      → tg://openmessage?user_id={id}        (ديسكتوب فقط)
+
+v16.5.0: مسار phone (https://t.me/+{phone}) أُزيل من سلسلة الاختيار —
+تصادم شكلي مع رابط الدعوة t.me/+{hash} يجعله زراً ميتاً («رابط دعوة
+غير صالح»/لا شيء عند النقر) — الحقل يبقى للتوافق/اللوج فقط."""
 
 from __future__ import annotations
 
@@ -60,7 +61,7 @@ from nav_resolver import is_valid_username as _is_valid_username  # noqa: E402
 # v14.5.2: نفس منطق تطبيع رقم الهاتف المستخدم في sender_resolver.
 from sender_resolver import build_phone_url as _build_phone_url  # noqa: E402
 
-__version__ = "14.5.2"
+__version__ = "16.5.0"
 
 _TG_URL = "https://t.me/"
 
@@ -81,6 +82,21 @@ _TG_URL = "https://t.me/"
 #   👤 وحدتا UTF-16 + مسافة واحدة) — كل الإزاحات المشتقة تُحسب منه.
 # * التوقيعات القديمة (B_Bot/المرسل:) تبقى مقبولة في echo guard
 #   (monitors) للبطاقات التاريخية الموجودة في القناة فقط.
+# ═══════════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════════════
+# v16.5.0 — الزر يوصل فعلاً (شكوى المالك 24-11: «الأزرار موجودة لكن لا
+# توصلني إلى المحادثة مع الشخص»):
+#
+#     [ زر المرسل (@username|الاسم) ] [ جروب → الرسالة داخل القروب ]
+#
+# * سلّم اختيار مراسلة: username > user_id > openmessage — مسار phone
+#   أُزيل من الاختيار نهائياً: https://t.me/+{digits} تصادم شكلي مع رابط
+#   الدعوة t.me/+{hash} — تيليجرام يعالجه كدعوة فاشلة («رابط دعوة غير
+#   صالح»/لا شيء) = زر ميت يمنع مسار tg://user?id الأفضل؛ الحقل يبقى
+#   مُبنىً للتوافق واللوج فقط ولا يُختار أبداً.
+# * الحد المتبقي الموثق: tg://user?id يفتح الملف/المحادثة لدى من يشترك
+#   مع المرسل في مجموعة (العميل يعرف هويته) — قيد تيليجرام لا بديل
+#   له بلا username (خصوصية المنصة، لا اختلاق روابط).
 # ═══════════════════════════════════════════════════════════════════════
 BOT_NAME_LINE = "B_Bot"  # توقيع تاريخي — echo guard فقط (ليس في البطاقات الجديدة)
 CARD_NAME_PREFIX = "👤 "          # v14.9.3: السطر الأول للبطاقة
@@ -339,8 +355,12 @@ def resolve_contact_target(
         else None
     )
 
-    # ── الاختيار (v14.7.0): username > phone > user_id > openmessage ──
-    # تغيير v14.7.0: tg://user?id={sid} يُختار قبل tg://openmessage —
+    # ── الاختيار (v16.5.0): username > user_id > openmessage ──
+    # v16.5.0: مسار phone أُزيل من الاختيار — https://t.me/+{digits} تصادم
+    # شكلي مع رابط الدعوة t.me/+{hash}؛ تيليجرام يعالجه كدعوة فاشلة = زر
+    # ميت لا يفتح المحادثة ويمنع tg://user?id الأفضل. الحقل يبقى للتوافق
+    # واللوج فقط ولا يدخل سلسلة الاختيار أبداً.
+    # v14.7.0: tg://user?id={sid} يُختار قبل tg://openmessage —
     # openmessage مخطط تيليجرام-ديسكتوب فقط (ميت على Android/iOS —
     # 74 زراً ميتاً في الإنتاج)، بينما tg://user?id مخطط موثّق تدعمه
     # كل العملاء حين تعرف هوية المرسل؛ ورفض Bot API له (خصوصية)
@@ -348,8 +368,6 @@ def resolve_contact_target(
     # + رابط اسم يتحول لرابط الرسالة المصدر).
     if username_url:
         selected_url, target_type = username_url, "username"
-    elif phone_url:
-        selected_url, target_type = phone_url, "phone"
     elif user_id_url:
         selected_url, target_type = user_id_url, "user_id"
     elif openmessage_url:
@@ -363,8 +381,6 @@ def resolve_contact_target(
         metric_inc("user_id_fallback")
     if target_type == "temporary_link":
         metric_inc("temporary_link_used")
-    if target_type == "phone":
-        metric_inc("phone_fallback")
     if target_type == "openmessage":
         metric_inc("openmessage_fallback")
 

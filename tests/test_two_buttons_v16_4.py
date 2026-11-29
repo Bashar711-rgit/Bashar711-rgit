@@ -133,12 +133,12 @@ class TestMTProtoFirstBothButtons:
         # صفر نداء Bot API — لا محاولة مهدورة ولا تلويث الذاكرة السلبية
         assert bot.calls == []
         assert bot.last_tier == "T6"
-        # الزران معاً في اللوحة المسلَّمة
+        # الزران معاً في اللوحة المسلَّمة (v16.5.0: جروب → الرسالة داخل القروب)
         assert len(client.sent) == 1
         row = client.sent[0]["buttons"][0]
         assert row == [
             {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"},
-            {"text": "جروب", "url": "https://t.me/g1"},
+            {"text": "جروب", "url": "https://t.me/g1/9"},
         ]
         # كيانات جاهزة (الاسم قابل للنقر) + حزمة الإصلاح الذاتي
         assert client.sent[0]["entities"], "كيانات الاسم مطلوبة"

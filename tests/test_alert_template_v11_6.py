@@ -183,19 +183,21 @@ class TestSenderIdentityCases:
 
 class TestChatKindCases:
     def test_case4_public_group(self):
-        """حالة 4: مجموعة عامة → زر «جروب» يقود t.me/{u} (المجموعة المصدر)."""
+        """حالة 4: مجموعة عامة → زر «جروب» يقود t.me/{u}/{id} —
+        الرسالة داخل القروب (v16.5.0)."""
         built = build_alert_html(_data(chat_username="mygroup"))
         group_btn = next(b for b in _row(built) if b["text"] == "جروب")  # v14.9.2
-        assert group_btn["url"] == "https://t.me/mygroup"
+        assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"  # v16.5.0
         # ورابط الرسالة الكامل يبقى أفضل وسيلة عرض عند غياب القروب فقط
         sender_btn = next(b for b in _row(built) if b["text"] == "محمد العمري")
         assert sender_btn["url"] == "tg://user?id=6079171409"
 
     def test_case5_private_group(self):
-        """حالة 5: مجموعة خاصة → زر «جروب» بصيغة t.me/c/{inner} (تفتح للأعضاء)."""
+        """حالة 5: مجموعة خاصة → زر «جروب» بصيغة t.me/c/{inner}/{id}
+        (يفتح المجموعة ويقفز للرسالة — v16.5.0)."""
         built = build_alert_html(_data())  # chat_id=-100... بلا username
         group_btn = next(b for b in _row(built) if b["text"] == "جروب")  # v14.9.2
-        assert group_btn["url"] == f"https://t.me/c/{INNER}"
+        assert group_btn["url"] == f"https://t.me/c/{INNER}/{MSG_ID}"
 
     def test_case6_channel_post(self):
         """حالة 6: رسالة قناة → هوية القناة ≠ شخص قابل لمراسلة: بلا
@@ -402,10 +404,11 @@ class TestAllSendPathsCase:
         assert [b["text"] for b in kb[0]] == ["@user1", "جروب"]  # v14.9.2
         # بلا بيانات → لوحة فارغة بصدق
         assert build_alert_buttons(sender_id=0) == []
-        # include_user_button=False بعد رفض الخصوصية + بلا قروب → عرض الرسالة فقط
+        # include_user_button=False بعد رفض الخصوصية + بلا قروب → زر جروب برابط الرسالة
         kb2 = build_alert_buttons(sender_id=SENDER_ID, msg_link="https://t.me/g/9",
                                   include_user_button=False)
-        assert [b["text"] for b in kb2[0]] == ["عرض الرسالة"]
+        assert [b["text"] for b in kb2[0]] == ["جروب"]  # v16.5.0: جروب = رابط الرسالة
+        assert kb2[0][0]["url"] == "https://t.me/g/9"
 
     def test_case14_entity_pack_matches_html_template(self):
         """مسار MTProto الاحتياطي: نفس الشكل المرئي حرفياً عبر كيانات جاهزة
@@ -438,8 +441,8 @@ class TestAllSendPathsCase:
         kb = p["reply_markup"]["inline_keyboard"]
         assert kb == [[
             {"text": "@user1", "url": "https://t.me/user1"},
-            {"text": "جروب", "url": "https://t.me/mygroup"},
-        ]]  # v14.9.2
+            {"text": "جروب", "url": f"https://t.me/mygroup/{MSG_ID}"},
+        ]]  # v14.9.2 + v16.5.0 (الرسالة داخل القروب)
         _assert_template_contract(p["text"], username="user1",
                                   body=ORIG, sender_id=SENDER_ID)
 
@@ -460,5 +463,5 @@ class TestAllSendPathsCase:
                                   body=ORIG, sender_id=SENDER_ID)
         assert buttons == [[
             {"text": "@user1", "url": "https://t.me/user1"},
-            {"text": "جروب", "url": "https://t.me/mygroup"},
-        ]]  # v14.9.2
+            {"text": "جروب", "url": f"https://t.me/mygroup/{MSG_ID}"},
+        ]]  # v14.9.2 + v16.5.0 (الرسالة داخل القروب)

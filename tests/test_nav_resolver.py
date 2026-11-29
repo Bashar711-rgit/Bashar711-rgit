@@ -423,10 +423,10 @@ class TestFrozenBuilderIntegration:
         assert '💬' not in alert and '<blockquote>' not in alert
         # سطر الرابط الشرعي (رابط رسالة حقيقي من المحلّل)
         assert '\nرابط الرساله : https://t.me/mygroup/789' in alert
-        # v14.9.2: نفس اللوحة لكل المسارات — [ @ahmed_99 ][ جروب ]
+        # v14.9.2 + v16.5.0: نفس اللوحة لكل المسارات — جروب → الرسالة داخل القروب
         assert buttons == [[
             {"text": "@ahmed_99", "url": "https://t.me/ahmed_99"},
-            {"text": "جروب", "url": "https://t.me/mygroup"},
+            {"text": "جروب", "url": "https://t.me/mygroup/789"},
         ]]
 
     async def test_no_username_uses_recovered_db_username(self, monitor):

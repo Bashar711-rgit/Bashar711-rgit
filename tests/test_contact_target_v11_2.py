@@ -108,12 +108,17 @@ class TestContactTargetCore:
         assert t.target_type == "user_id"
         assert t.selected_url == t.user_id_url
 
-    def test_phone_url_wins_over_user_id(self):
-        """v14.7.0: phone (HTTPS) يُختار قبل tg://user?id عند توفره."""
+    def test_phone_url_never_selected_user_id_wins(self):
+        """v16.5.0 (شكوى المالك: «الزر لا يوصلني إلى المحادثة مع الشخص»):
+        https://t.me/+{digits} تصادم شكلي مع رابط الدعوة t.me/+{hash} —
+        تيليجرام يعالجه كدعوة فاشلة («رابط دعوة غير صالح»/لا شيء) = زر
+        ميت. الحقل يُبنى للتوافق/اللوج فقط ولا يُختار أبداً؛ tg://user?id
+        هو المسار البديل الفعلي (يعمل لدى من يشترك مع المرسل بمجموعة)."""
         t = resolve_contact_target(sender_id=SENDER_ID, phone="+966500000000")
-        assert t.phone_url == "https://t.me/+966500000000"
-        assert t.selected_url == "https://t.me/+966500000000"
-        assert t.target_type == "phone"
+        assert t.phone_url == "https://t.me/+966500000000"  # محفوظ للتوافق فقط
+        assert t.selected_url == f"tg://user?id={SENDER_ID}"  # المسار الفعلي
+        assert t.target_type == "user_id"
+        assert t.target_type != "phone"
 
     def test_temporary_link_never_selected(self):
         """v14.7.0: temporary_link لا يدخل سلسلة الاختيار أبداً — الطلب
@@ -315,11 +320,13 @@ class TestContactButton:
         assert row[0][0]["url"] == "https://t.me/merged_name"
 
     def test_include_user_button_false_drops_only_contact(self):
-        """بعد رفض tg://user (خصوصية): زر المراسلة فقط يُسقط."""
+        """بعد رفض tg://user (خصوصية): زر المراسلة فقط يُسقط — ويبقى زر
+        «جروب» برابط الرسالة (v16.5.0: جروب = الرسالة داخل القروب)."""
         rows = build_alert_buttons(sender_id=SENDER_ID,
                                    msg_link="https://t.me/g/1",
                                    include_user_button=False)
-        assert [b["text"] for b in rows[0]] == ["عرض الرسالة"]
+        assert [b["text"] for b in rows[0]] == ["جروب"]
+        assert rows[0][0]["url"] == "https://t.me/g/1"
 
     def test_sender_mention_v2_contract_preserved(self):
         """قيم contact_method الثلاثة القديمة محفوظة (عقد v10.7)."""
@@ -785,8 +792,8 @@ class TestFinalTemplate:
         assert text == ("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n"
                         "المرسل : ID 5601276336\nنص الرساله :\nالنص"
                         "\nرابط الرساله : https://t.me/c/111222333/4242")
-        # v14.9.3: نفس اللوحة لكل المسارات (زر المرسل باسمه الظاهر ← جروب)
+        # v14.9.3 + v16.5.0: نفس اللوحة لكل المسارات (زر المرسل باسمه الظاهر ← جروب برابط الرسالة)
         assert buttons == [[
             {"text": "نواف محمد", "url": f"tg://user?id={SENDER_ID}"},
-            {"text": "جروب", "url": "https://t.me/c/111222333"},
+            {"text": "جروب", "url": "https://t.me/c/111222333/4242"},
         ]]

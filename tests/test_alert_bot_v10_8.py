@@ -104,10 +104,10 @@ class TestBuildAlertHtml:
         assert "<blockquote>" not in built["text"]
         # سطر الرابط الشرعي بنصه الكامل
         assert "\nرابط الرساله : https://t.me/sultanu1999/531011" in built["text"]
-        # التخطيط المرجعي v14.9.2: [ @Lara507 ] [ جروب ]
+        # التخطيط المرجعي v14.9.2 + v16.5.0 (جروب → الرسالة داخل القروب)
         assert built["buttons"] == [[
             {"text": "@Lara507", "url": "https://t.me/Lara507"},
-            {"text": "جروب", "url": "https://t.me/sultanu1999"},
+            {"text": "جروب", "url": "https://t.me/sultanu1999/531011"},
         ]]
 
     def test_acceptance_2_no_username_name_button(self):
@@ -123,18 +123,19 @@ class TestBuildAlertHtml:
         # _data() لديه chat_id=-100111222333 وmessage_id=4242 → روابط خاصة صالحة
         assert built["buttons"] == [[
             {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"},
-            {"text": "جروب", "url": f"https://t.me/c/{INNER}"},  # v14.9.2
+            {"text": "جروب", "url": f"https://t.me/c/{INNER}/{MSG_ID}"},  # v16.5.0: الرسالة داخل القروب
         ]]
 
     def test_acceptance_3_private_group_message_link(self):
-        """قروب خاص (id يبدأ -100): زر عرض بصيغة t.me/c/{inner}/{id}."""
+        """قروب خاص (id يبدأ -100): زر «جروب» يقود t.me/c/{inner}/{id} —
+        يفتح المجموعة ويقفز إلى الرسالة نفسها (v16.5.0)."""
         built = build_alert_html(_data())  # بلا username للقروب، بلا overrides
         assert built["msg_link"] == f"https://t.me/c/{INNER}/{MSG_ID}"
-        assert {"text": "جروب", "url": f"https://t.me/c/{INNER}"} in _row_of(built)  # v14.9.2
+        assert {"text": "جروب", "url": f"https://t.me/c/{INNER}/{MSG_ID}"} in _row_of(built)
         
     def test_public_group_message_link(self):
         built = build_alert_html(_data(chat_username="mygroup", message_id=789))
-        assert {"text": "جروب", "url": "https://t.me/mygroup"} in _row_of(built)  # v14.9.2
+        assert {"text": "جروب", "url": "https://t.me/mygroup/789"} in _row_of(built)  # v16.5.0
         
     def test_acceptance_4_no_link_unavailable_no_group_button(self):
         """قروب بلا رابط: يختفي زرا «عرض» و«القروب» بصدق
@@ -150,7 +151,8 @@ class TestBuildAlertHtml:
         assert "<blockquote>" not in built["text"]
 
     def test_view_button_falls_back_to_group_link(self):
-        """بدون رابط قروب ومع رابط قروب متاح → زر «جروب» يفتح المجموعة (v14.9.2)."""
+        """بلا رابط رسالة ومع رابط قروب متاح → زر «جروب» يفتح المجموعة
+        (fallback جذر القروب — v16.5.0 يفضّل رابط الرسالة أولاً)."""
         built = build_alert_html(
             _data(message_id=None, chat_id=-987654321),
             msg_link=None, group_link="https://t.me/g_only",
@@ -218,7 +220,7 @@ class TestBuildAlertHtml:
 
 class TestBuildAlertButtons:
     def test_full_row_order_v13(self):
-        """التخطيط المرجعي v14.9.2: [ @u7 ] [ جروب ]."""
+        """التخطيط المرجعي: [ @u7 ] [ جروب ] — جروب يقود رابط الرسالة (v16.5.0)."""
         from alert_bot import build_alert_buttons
         kb = build_alert_buttons(
             sender_id=777, sender_username="u7",
@@ -226,7 +228,7 @@ class TestBuildAlertButtons:
         )
         assert kb == [[
             {"text": "@u7", "url": "https://t.me/u7"},
-            {"text": "جروب", "url": "https://t.me/g"},
+            {"text": "جروب", "url": "https://t.me/g/9"},
         ]]
 
     def test_contact_only_without_username(self):
@@ -238,14 +240,15 @@ class TestBuildAlertButtons:
         ]]
 
     def test_include_user_button_false_drops_only_contact(self):
-        """بعد رفض tg://user (خصوصية): يُسقط زر المرسل فقط ويبقى «جروب»."""
+        """بعد رفض tg://user (خصوصية): يُسقط زر المرسل فقط ويبقى «جروب»
+        برابط الرسالة (v16.5.0)."""
         from alert_bot import build_alert_buttons
         kb = build_alert_buttons(
             sender_id=777, msg_link="https://t.me/g/9",
             group_link="https://t.me/g", include_user_button=False,
         )
         assert kb == [[
-            {"text": "جروب", "url": "https://t.me/g"},
+            {"text": "جروب", "url": "https://t.me/g/9"},
         ]]
 
     def test_empty_when_no_data(self):
@@ -308,8 +311,8 @@ class TestAlertBotSend:
         kb = _buttons_of(p)
         assert kb == [
             {"text": "@Lara507", "url": "https://t.me/Lara507"},
-            {"text": "جروب", "url": "https://t.me/sultanu1999"},
-        ]  # v14.9.2
+            {"text": "جروب", "url": "https://t.me/sultanu1999/531011"},
+        ]  # v14.9.2 + v16.5.0 (الرسالة داخل القروب)
         assert bot.calls[0]["method"] == "sendMessage"
 
     @pytest.mark.asyncio
@@ -358,11 +361,11 @@ class TestAlertBotSend:
         first_kb = _buttons_of(bot.calls[0]["payload"])
         assert first_kb == [
             {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"},  # v14.9.3
-            {"text": "جروب", "url": "https://t.me/g1"},  # v14.9.2
+            {"text": "جروب", "url": "https://t.me/g1/9"},  # v16.5.0: الرسالة داخل القروب
         ]
         second_kb = _buttons_of(bot.calls[1]["payload"])
         assert second_kb == [
-            {"text": "جروب", "url": "https://t.me/g1"},
+            {"text": "جروب", "url": "https://t.me/g1/9"},
         ]
         # رابط الاسم يبقى في النص حرفياً
         assert 'tg://user?id=6079171409' in bot.calls[1]["payload"]["text"]

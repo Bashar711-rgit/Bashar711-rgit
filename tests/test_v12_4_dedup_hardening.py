@@ -515,7 +515,7 @@ class TestUnifiedCardCompleteness:
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
         assert set(by_text) == {"جروب", "@Lara507"}  # v14.9.2
-        assert by_text["جروب"]["url"] == "https://t.me/src"
+        assert by_text["جروب"]["url"] == "https://t.me/src/531011"  # v16.5.0: الرسالة داخل القروب
         assert by_text["@Lara507"]["url"] == "https://t.me/Lara507"
 
     def test_no_username_still_reachable_and_complete(self):
