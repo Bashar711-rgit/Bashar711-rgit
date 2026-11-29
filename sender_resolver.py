@@ -427,23 +427,29 @@ class SenderResolver:
 
     @staticmethod
     def build_profile_link(sender_id: Optional[int], username: Optional[str]) -> str:
+        """v17.0.0: مساعد تاريخي بلا مستدعين في الإنتاج — يبقى كما هو
+        (tg://user?id مسموح كمرساة mention في نص HTML حصراً حسب المواصفة؛
+        الأزرار تُبنى من message_context.contact_candidates حصراً)."""
         if username:
             return f"https://t.me/{username.lstrip('@')}"
         return f"tg://user?id={sender_id or 0}"
 
     @staticmethod
     def build_message_link(chat_id: Optional[int], message_id: int, username: Optional[str] = None) -> Dict[str, str]:
+        """v17.0.0: غلاف على message_context.build_group_urls/build_group_root_url
+        (المصدر الوحيد لروابط تيليجرام — لا بناء يدوي هنا)."""
+        from message_context import (  # deferred — يكسر دورة الاستيراد
+            build_group_root_url as _root,
+            build_group_urls as _urls,
+        )
         links = {"group": "#", "message": "#"}
-        clean = username if is_valid_username(username) else None
-        if clean:
-            clean = clean.lstrip("@")
-            links["group"] = f"https://t.me/{clean}"
-            links["message"] = f"https://t.me/{clean}/{message_id}"
-            return links
-        if str(chat_id or "").startswith("-100"):
-            inner = str(chat_id)[4:]
-            links["group"] = f"https://t.me/c/{inner}"
-            links["message"] = f"https://t.me/c/{inner}/{message_id}"
+        primary, _fb = _urls({"chat_username": username}, chat_id,
+                             {"message_id": message_id})
+        root = _root({"chat_username": username}, chat_id)
+        if primary:
+            links["message"] = primary
+        if root:
+            links["group"] = root
         return links
 
     @staticmethod

@@ -118,6 +118,11 @@ except Exception:  # pragma: no cover — extremely old Telethon fallback
 
 from config import CFG
 from task_util import spawn_bg, TELEGRAM_USERNAME_RE  # v11.8.1 (F-17) + v14.8.0 (F-27)
+# v17.0.0: المصدر الوحيد لروابط تيليجرام — build_canonical_links غلاف فقط
+from message_context import (  # noqa: E402
+    build_group_root_url as _mc_build_group_root_url,
+    build_group_urls as _mc_build_group_urls,
+)
 
 __version__ = "14.5.1"
 
@@ -235,19 +240,18 @@ def build_canonical_links(chat_id: Any, message_id: Any, username: Any) -> Dict[
     """Same shapes as monitors.build_telegram_links but with the -100 guard
     the button builder was missing: c/ form ONLY for -100 ids, username
     form ONLY for validated usernames. Returns {"group", "message"} where
-    "#" means «no legitimate link exists»."""
+    "#" means «no legitimate link exists».
+
+    v17.0.0: غلاف على message_context (المصدر الوحيد لروابط تيليجرام) —
+    message = رابط الرسالة، group = جذر القروب (للسجلات)."""
     links = {"group": "#", "message": "#"}
-    uname = username if is_valid_username(username) else None
-    if uname and message_id:
-        clean = str(uname).lstrip("@")
-        links["group"] = f"https://t.me/{clean}"
-        links["message"] = f"https://t.me/{clean}/{int(message_id)}"
-        return links
-    if not uname:
-        inner = private_supergroup_inner_id(chat_id)
-        if inner and message_id:
-            links["group"] = f"https://t.me/c/{inner}"
-            links["message"] = f"https://t.me/c/{inner}/{int(message_id)}"
+    primary, _fb = _mc_build_group_urls({"chat_username": username}, chat_id,
+                                        {"message_id": message_id})
+    root = _mc_build_group_root_url({"chat_username": username}, chat_id)
+    if primary:
+        links["message"] = primary
+    if root:
+        links["group"] = root
     return links
 
 
@@ -606,14 +610,20 @@ class NavigationResolver:
         # C3 — private supergroup/channel: the canonical c/ form built from
         # the real -100 chat_id. build_telegram_links already produced it —
         # validate; also surface it for the button path via chat_info.
+        # v17.0.0: البناء عبر message_context (المصدر الوحيد) — لا رابط يدوي.
         inner = private_supergroup_inner_id(chat_id)
         if inner and message_id:
             self._inc("chat_c_form")
             report.chat_strategy = "private_c_form"
             if chat_info.get("group_link", "#") == "#":
-                chat_info["group_link"] = f"https://t.me/c/{inner}"
+                _root = _mc_build_group_root_url({}, f"-100{inner}")
+                if _root:
+                    chat_info["group_link"] = _root
             if chat_info.get("msg_link", "#") == "#":
-                chat_info["msg_link"] = f"https://t.me/c/{inner}/{int(message_id)}"
+                _primary, _fb = _mc_build_group_urls(
+                    {}, f"-100{inner}", {"message_id": int(message_id)})
+                if _primary:
+                    chat_info["msg_link"] = _primary
             report.message_strategy = "private_message"
             # fall through: C4 may still DISCOVER a public username and
             # upgrade members-only links to universally-openable ones.
@@ -789,9 +799,12 @@ class NavigationResolver:
             return None
         if parsed.kind == "public_message" and parsed.username:
             u = parsed.username
-            return {"group": f"https://t.me/{u}", "username": u}
+            # v17.0.0: البناء عبر message_context (المصدر الوحيد)
+            return {"group": _mc_build_group_root_url({"chat_username": u}),
+                    "username": u}
         if parsed.kind == "private_message" and parsed.inner_id:
-            return {"group": f"https://t.me/c/{parsed.inner_id}", "username": None}
+            return {"group": _mc_build_group_root_url({}, f"-100{parsed.inner_id}"),
+                    "username": None}
         return None
 
     @staticmethod

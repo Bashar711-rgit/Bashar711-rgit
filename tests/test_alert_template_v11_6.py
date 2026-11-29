@@ -156,7 +156,9 @@ class TestSenderIdentityCases:
                                   name="محمد العمري", body=ORIG, sender_id=SENDER_ID)
         assert 'href="tg://user?id=6079171409"' in built["text"]
         contact = next(b for b in _row(built) if b["text"] == "محمد العمري")
-        assert contact["url"] == "tg://user?id=6079171409"  # v14.7.0: مخطط موثّق لكل العملاء
+        # v17.1 (تحديث المالك): رابط الزر tg://user?id — المرشّح الأول الذي
+        # يسلّمه مسار MTProto-first، ومرساة الاسم mention تبقى في النص
+        assert contact["url"] == "tg://user?id=6079171409"
 
     def test_case3_insufficient_data(self):
         """حالة 3: لا هوية إطلاقاً → اسم آمن، بلا رابط مُختلق وبلا زر وهمي."""
@@ -190,6 +192,7 @@ class TestChatKindCases:
         assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"  # v16.5.0
         # ورابط الرسالة الكامل يبقى أفضل وسيلة عرض عند غياب القروب فقط
         sender_btn = next(b for b in _row(built) if b["text"] == "محمد العمري")
+        # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
         assert sender_btn["url"] == "tg://user?id=6079171409"
 
     def test_case5_private_group(self):
@@ -283,12 +286,15 @@ class TestMissingLinkCase:
         contact = next((b for b in row if b["text"] == "محمد العمري"), None)
         assert contact is not None  # زر المرسل مستقل عن رابط الرسالة
 
-    def test_view_falls_back_to_group_link_not_fake(self):
-        """بلا رابط رسالة لكن مع رابط قروب → زر «جروب» يفتح المجموعة المصدر."""
+    def test_view_falls_back_to_group_root(self):
+        """v17.1 (تحديث المالك): msg_id غير صالح → زر «جروب» يرجع لجذر القروب
+        بدل الحذف (group_link=root)، ويُحذف فقط إن لم يوجد أي رابط إطلاقاً."""
         built = build_alert_html(_data(message_id=None), msg_link=None,
                                  group_link="https://t.me/g_only")
-        group_btn = next(b for b in _row(built) if b["text"] == "جروب")  # v14.9.2
-        assert group_btn["url"] == "https://t.me/g_only"
+        # الجذر الداخلي من chat_id (-100) يتقدم — الجذر الخارجي احتياط فقط
+        assert {"text": "جروب", "url": "https://t.me/c/111222333"} in _row(built)
+        # سطر «رابط الرساله :» يظل محذوفاً — لا رابط رسالة وهمي في النص
+        assert "رابط الرساله :" not in built["text"]
 
 
 # ═══════════════════════════════════════════════════════════════════════

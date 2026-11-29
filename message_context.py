@@ -749,20 +749,9 @@ def build_sender_link(ctx: Dict[str, Any]) -> Dict[str, Any]:
         return out
 
 
-def _wrap_alert_build_message_link(data_style: Dict[str, Any]) -> Optional[str]:
-    """غلاف استدعاء واحد على alert_bot.build_message_link (المصدر الوحيد).
-    استيراد مؤجل لكسر دورة الاستيراد (alert_bot يستورد هذه الوحدة)."""
-    try:
-        from alert_bot import build_message_link as _bml
-        return _bml(data_style)
-    except Exception as e:
-        logger.debug(f"[CTX] build_message_link wrap failed: {type(e).__name__}")
-        return None
-
-
 def build_message_link_result(ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """رابط الرسالة — الأولويات (بروتوكول المهلة 4.2) عبر **غلاف** على
-    alert_bot.build_message_link الموجودة (المصدر الوحيد — لا منطق موازٍ):
+    """رابط الرسالة — الأولويات (بروتوكول المهلة 4.2) عبر build_group_urls
+    (المصدر الوحيد — v17.0.0، بلا غلاف على alert_bot):
 
         1. message_link المؤكد (من المحلّل/الحدث)          kind=confirmed
         2. مجموعة عامة (username + message_id) → t.me/u/id  kind=public
@@ -772,7 +761,8 @@ def build_message_link_result(ctx: Dict[str, Any]) -> Dict[str, Any]:
         5. forward_origin معلومة فقط — لا يستبدل الرابط الأصلي
         6. تعذر الرابط: أعد السبب — لا رابط غير موثوق
     """
-    out = {"url": None, "kind": "none", "reason_if_none": ""}
+    out: Dict[str, Any] = {"url": None, "kind": "none", "reason_if_none": "",
+                           "fallback_url": None}
     try:
         message = ctx.get("message") or {}
         chat = ctx.get("chat") or {}
@@ -787,7 +777,6 @@ def build_message_link_result(ctx: Dict[str, Any]) -> Dict[str, Any]:
         # اتساق المعرفات قبل الاعتماد على أي بناء (قاعدة 4.2.7)
         mid = _ctx_val(message, "message_id")
         cid = _ctx_val(chat, "chat_id")
-        topic = _ctx_val(chat, "topic_id")
         try:
             mid_i = int(mid) if mid is not None else 0
         except Exception:
@@ -796,25 +785,16 @@ def build_message_link_result(ctx: Dict[str, Any]) -> Dict[str, Any]:
             out["reason_if_none"] = "no_message_id"
             return out
 
-        uname = _ctx_val(chat, "chat_username")
-        # (2)+(4) عام — والبناء المركزي يضيف <topic> تلقائياً عند توفره
-        if uname and is_valid_username(uname):
-            url = _wrap_alert_build_message_link(
-                {"message_id": mid_i, "topic_id": topic,
-                 "chat_username": uname, "chat_id": cid})
-            if url:
-                out["url"] = url
-                out["kind"] = "public" if not topic else "public_topic"
-                return out
-
-        # (3)+(4) خاص -100 — المجموعات العادية والأرقام غير القياسية
-        # تعيد None من الحارس المركزي (لا روابط ميتة)
-        url = _wrap_alert_build_message_link(
-            {"message_id": mid_i, "topic_id": topic,
-             "chat_username": None, "chat_id": cid})
-        if url:
-            out["url"] = url
-            out["kind"] = "private" if not topic else "private_topic"
+        # (2)+(3)+(4) البناء الموحد — build_group_urls يحسم عام/خاص/موضوع
+        primary, fb = build_group_urls(chat, cid, {"message_id": mid_i})
+        if primary:
+            p = parse_tme_message_link(primary) or {}
+            if p.get("kind") == "private":
+                out["kind"] = "private_topic" if p.get("topic") else "private"
+            else:
+                out["kind"] = "public_topic" if p.get("topic") else "public"
+            out["url"] = primary
+            out["fallback_url"] = fb
             out["reason_if_none"] = ""
             return out
 
@@ -828,67 +808,356 @@ def build_message_link_result(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_contact_action(ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """وسيلة المراسلة — الأولويات (بروتوكول المهلة 4.3) — الغلاف الوحيد
-    فوق resolve_contact_target (المصدر المركزي لاختيار هدف المرسل):
+    """وسيلة المراسلة — الأولويات (بروتوكول المهلة 4.3) عبر contact_candidates
+    (المصدر الوحيد v17.1 — نفس سلّم زر «مراسلة» في alert_bot):
 
         1. username صالح → t.me/<u>                        kind=username
-        2. مستخدم/بوت بمعرّف + tg://user غير محجوب → tg://user?id  kind=tg_user
-           (البوت يحصل على الزر مثل المستخدم — سلوك المشروع القائم
-            محفوظ: contact_target._USER_ID_CAPABLE_TYPES يتضمن bot)
-        3. قناة/مجموعة/محذوف/بلا هوية → لا زر              kind=none
-        4. تدفق وسيط عبر البوت (callback/relay): غير منفَّذ في المشروع —
-           لا يُستخدم إلا بعد التحقق من وجوده فعلاً (موثق كقيد هنا)
-        5. تعذر التواصل → kind=none + سبب داخلي موجز — لا زر معطل
+        2. مستخدم/بوت بمعرّف → tg://user?id                 kind=tg_user
+           (عبر مسار MTProto-first — Bot API وحده قد يرفضه BUTTON_USER_*)
+        3. مستخدم/بوت بمعرّف → tg://openmessage?user_id     kind=openmessage
+           (البوت يحصل على الزر مثل المستخدم — سلوك المشروع محفوظ)
+        4. قناة/مجموعة/محذوف/بلا هوية → لا زر              kind=none
+        5. الذاكرة السلبية لرفض tg://user تُسقط مرشّحي tg:// كافة
+        6. تعذر التواصل → kind=none + سبب داخلي موجز — لا زر معطل
     """
     out = {"url": None, "kind": "none", "reason_if_none": ""}
     try:
         sender = ctx.get("sender") or {}
         sid = _ctx_sid(sender)
-        uname = _ctx_val(sender, "username")
         stype = str(_ctx_val(sender, "sender_type") or "").strip().lower()
 
-        if uname and is_valid_username(uname):
-            out["url"] = f"https://t.me/{uname}"
-            out["kind"] = "username"
-            return out
+        # usernames الكاملة (الأساسي أولاً) — لا username وحده (المواصفة 2-1)
+        uname_list: List[str] = []
+        _u = _ctx_val(sender, "username")
+        if _u:
+            uname_list.append(str(_u))
+        _us = sender.get("usernames")
+        if isinstance(_us, list):
+            uname_list.extend([str(x) for x in _us if x])
 
-        if stype in ("channel", "deleted"):
-            out["reason_if_none"] = f"sender_type_{stype}_not_contactable"
+        if stype in ("channel",):
+            out["reason_if_none"] = "sender_type_channel_not_contactable"
             return out
-
         if sid <= 0:
             out["reason_if_none"] = "no_sender_identity"
             return out
 
-        # resolve_contact_target هو الحكم — يعيد نفس selected_url الذي
-        # يستخدمه الاسم (spec #16 للمشروع)؛ هنا نحترم ذاكرة الحظر فوقه.
-        # v14.5.1: حُذف استيراد ContactTarget غير المستخدم.
-        try:
-            from contact_target import resolve_contact_target as _rct
-        except Exception:
-            return {"url": None, "kind": "none",
-                    "reason_if_none": "contact_target_unavailable"}
-        target: Any = _rct(
-            sender_id=sid,
-            username=None,  # username فُحص أعلاه — هنا المسار بلا username
-            sender_type=stype,
-            is_bot=sender.get("is_bot") if not _is_missing(sender.get("is_bot")) else None,
-        )
-        if target.user_id_url and not is_tg_user_blocked(sid):
-            out["url"] = target.user_id_url
-            out["kind"] = "tg_user"
-            return out
-        if target.user_id_url and is_tg_user_blocked(sid):
-            out["reason_if_none"] = "tg_user_blocked_memory"
+        blocked = is_tg_user_blocked(sid)
+        for cand in contact_candidates(sid, uname_list, stype == "deleted",
+                                       sender_type=stype):
+            if cand.startswith("tg://") and blocked:
+                # الذاكرة السلبية: tg:// رُفض سابقاً لهذا المرسل — المرشّح التالي
+                out["reason_if_none"] = "tg_user_blocked_memory"
+                continue
+            out["url"] = cand
+            if cand.startswith("https://t.me/"):
+                out["kind"] = "username"
+            elif cand.startswith("tg://user?id="):
+                out["kind"] = "tg_user"
+            else:
+                out["kind"] = "openmessage"
+            out["reason_if_none"] = ""
             return out
 
-        out["reason_if_none"] = "relay_flow_not_implemented_no_direct_channel"
+        if not out["reason_if_none"]:
+            out["reason_if_none"] = "no_reachable_candidate"
         return out
     except Exception as e:
         out["url"] = None
         out["kind"] = "none"
         out["reason_if_none"] = f"error:{type(e).__name__}"
         return out
+
+
+# ════════════════════════════════════════════════════════════════════════
+# v17.0.0 — المصدر الوحيد لروابط المراسلة/القروب/الرسالة (مواصفة المالك)
+#
+# كل الأجزاء (زر «مراسلة»، زر «جروب»، الاسم القابل للنقر، رابط الرسالة
+# في النص) تستدعي هذه الدوال حصراً — لا يبني أي ملف آخر رابطاً يدوياً.
+#
+# القواعد الحاكمة (v17.1 — تحديث مواصفة المالك):
+#   * مرشّحو المراسلة سلّم واحد: username نشط صالح (regex الموحد) ←
+#     tg://user?id (يُسلّم عبر مسار MTProto-first القائم — Bot API وحده
+#     يرفضه BUTTON_USER_* فيتقدّم السلّم للمرشّح التالي) ← tg://openmessage
+#     — المحذوف/المخفي/بلا معرّف لا مرشّح له إطلاقاً ([]).
+#   * رفض Bot API لزر المراسلة لا يوقف التنبيه: المرشّح التالي ← حذف زر
+#     المراسلة فقط ← زر callback الاحتياطي.
+#   * رابط القروب/الرسالة يُبنى من chat_id/username/topic_id حصراً — من
+#     عنوان القروب لا يُبنى رابط أبداً. المجموعات القديمة (بلا -100 وبلا
+#     username) وmessage_id غير الصالح → (None, None) ويُحذف الزر.
+# ════════════════════════════════════════════════════════════════════════
+
+_CONTACT_CB_PREFIX = "contactinfo_"   # زر callback الاحتياطي «مراسلة» (خطوة 4)
+
+
+def get_contact_callback_prefix() -> str:
+    """بادئة callback_data لزر «مراسلة» الاحتياطي — يستهلكها alert_ui."""
+    return _CONTACT_CB_PREFIX
+
+
+def _ctx_or_none(v: Any) -> Any:
+    """قيمة سياق أو None — ثوابت الحالة (UNAVAILABLE/NOT_APPLICABLE) ليست قيمًا
+    حقيقية (يوزرنيم «UNAVAILABLE» ليس يوزرنيم — قاعدة الدقة)."""
+    if v is None:
+        return None
+    if isinstance(v, str) and v in (UNAVAILABLE, NOT_APPLICABLE):
+        return None
+    return v
+
+
+def clean_candidate_username(value: Any) -> str:
+    """@u / ' u ' / None → 'u' — بلا @ ولا مسافات (بلا استثناءات).
+    ثوابت الحالة UNAVAILABLE/NOT_APPLICABLE → '' (ليست يوزرنيم)."""
+    try:
+        v = _ctx_or_none(value)
+        return str(v or "").strip().lstrip("@").strip()
+    except Exception:
+        return ""
+
+
+def is_active_username(value: Any) -> bool:
+    """شكل يوزرنيم نشط صالح: ^[A-Za-z][A-Za-z0-9_]{4,31}$ بعد إزالة @/المسافات.
+
+    regex الموحد نفسه (task_util.TELEGRAM_USERNAME_RE) المطلوب في المواصفة —
+    مصدر واحد للتحقق الشكلي في كل البناة."""
+    return bool(_USERNAME_RE.match(clean_candidate_username(value)))
+
+
+def contact_candidates(
+    sender_id: Any,
+    usernames: Any,
+    deleted: Any,
+    *,
+    sender_type: Any = "",
+) -> List[str]:
+    """══ قائمة مرشّحي زر «مراسلة» بالترتيب (v17.1 — تحديث مواصفة المالك) ══
+
+    يعيد قائمة مرتبة، وأول عنصر يُستخدم للزر:
+      1. أول يوزرنيم نشط وصالح (اعتماد usernames النشطة كاملة لا username
+         وحده) → https://t.me/{username}
+      2. sender_id > 0 → tg://user?id={sid} — عبر مسار MTProto-first القائم
+         (العميل الحي يخزّن الزر كما هو؛ Bot API وحده قد يرفضه
+         BUTTON_USER_* فيتقدّم سلّم الإرسال للمرشّح التالي)
+      3. sender_id > 0 → tg://openmessage?user_id={sid}
+      4. حساب محذوف / مرسل مخفي (هوية قناة/أدمن مجهول) / sender_id <= 0
+         → [] — لا رابط إطلاقاً.
+
+    القائمة هي أيضاً سلّم إعادة الإرسال عند رفض الزر: BUTTON_USER_* →
+    المرشّح التالي ← نُفدت → حذف زر المراسلة فقط ← زر callback الاحتياطي."""
+    st = str(sender_type or "").strip().lower()
+    try:
+        sid = int(sender_id or 0)
+    except Exception:
+        sid = 0
+    # المواصفة 2-3: محذوف/مخفي/بلا معرّف → لا مرشّح إطلاقاً (الزر يُحذف)
+    if deleted or st in ("channel", "deleted") or sid <= 0:
+        return []
+    out: List[str] = []
+    try:
+        raw_list = list(usernames or [])
+    except Exception:
+        raw_list = []
+    for raw in raw_list:
+        if isinstance(raw, str):
+            u = clean_candidate_username(raw)
+        elif isinstance(raw, dict):
+            u = clean_candidate_username(raw.get("username"))
+        else:
+            u = clean_candidate_username(getattr(raw, "username", None))
+        if u and _USERNAME_RE.match(u):
+            url = f"https://t.me/{u}"
+            if url not in out:
+                out.append(url)
+    # v17.1: tg://user?id مرشّح رسمي — يُسلّم عبر مسار MTProto-first
+    # (Bot API وحده يرفضه BUTTON_USER_* فيتقدّم السلّم للمرشّح التالي).
+    uid = f"tg://user?id={sid}"
+    if uid not in out:
+        out.append(uid)
+    om = f"tg://openmessage?user_id={sid}"
+    if om not in out:
+        out.append(om)
+    return out
+
+
+def parse_tme_message_link(link: Any) -> Optional[Dict[str, Any]]:
+    """حلّل رابط رسالة t.me إلى مكوّناته — أساس البناة كلها.
+
+    يعيد None لأي شكل آخر (ليس رابط رسالة صالحاً):
+      {"kind": "public",  "username": str, "topic": int|None, "mid": int}
+      {"kind": "private", "inner": int,    "topic": int|None, "mid": int}
+    الأشكال: t.me/{u}/{mid} | t.me/{u}/{topic}/{mid} |
+             t.me/c/{inner}/{mid} | t.me/c/{inner}/{topic}/{mid}
+    """
+    try:
+        s = str(link or "").strip()
+        if not s.startswith("https://t.me/"):
+            return None
+        parts = s[len("https://t.me/"):].strip("/").split("/")
+        if not parts or not all(parts):
+            return None
+        if parts[0] == "c":
+            if len(parts) < 3:
+                return None
+            inner, nums = parts[1], parts[2:]
+        else:
+            if not _USERNAME_RE.match(parts[0]):
+                return None
+            inner, nums = None, parts[1:]
+        if not nums or len(nums) > 2 or not all(p.isdigit() for p in nums):
+            return None
+        mid = int(nums[-1])
+        if mid <= 0:
+            return None
+        out: Dict[str, Any] = {
+            "topic": int(nums[0]) if len(nums) == 2 else None,
+            "mid": mid,
+        }
+        if inner is not None:
+            if not inner.isdigit() or int(inner) <= 0:
+                return None
+            out["kind"] = "private"
+            out["inner"] = int(inner)
+        else:
+            out["kind"] = "public"
+            out["username"] = parts[0]
+        return out
+    except Exception:
+        return None
+
+
+def build_group_urls(
+    chat: Any = None,
+    chat_id: Any = None,
+    message: Any = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """══ (primary, fallback) لزر «جروب»/سطر «رابط الرساله» (الخطوة 3) ══
+
+    chat:    dict فيه chat_username|username و topic_id (سياق
+             collect_message_context أو مفاتيح data مباشرة).
+    chat_id: معرّف المحادثة (int أو نص "-100...") — يفوق قيمة chat dict.
+    message: dict فيه message_id.
+
+    يعيد (primary, fallback) أو (None, None):
+      1) قروب عام (يوزرنيم نشط)  → https://t.me/{u}[/{topic}/{mid}]
+         fallback: tg://resolve?domain={u}&post={mid}[&topic={topic}]
+      2) قروب خاص (chat_id -100) → https://t.me/c/{inner}[/{topic}/{mid}]
+         fallback: tg://privatepost?channel={inner}&post={mid}[&topic={topic}]
+      3) قروب فيه Topics → topic_id يُحقن قبل msg_id — الموضوع العام
+         General (1) لا يحتاج topic فلا يُضاف.
+      4) قروب عادي قديم (بلا -100 وبلا username) أو msg_id غير صالح
+         → (None, None) ويُحذف الزر — لا روابط وهمية.
+
+    الرابط لا يُبنى من عنوان القروب أبداً (username/ids حصراً)."""
+    try:
+        ch = chat or {}
+        ms = message or {}
+        try:
+            mid = int(_ctx_or_none(ms.get("message_id")) or 0)
+        except Exception:
+            mid = 0
+        if mid <= 0:
+            return (None, None)
+        try:
+            topic = int(_ctx_or_none(ch.get("topic_id")) or 0)
+        except Exception:
+            topic = 0
+        # الموضوع العام General (1) لا يُضاف — بقية المواضيع قبل msg_id
+        topic_seg = str(topic) if (topic and topic > 1) else ""
+        _uname_raw = (ch.get("chat_username")
+                      if ch.get("chat_username") is not None
+                      else ch.get("username"))
+        uname = clean_candidate_username(_uname_raw)
+        if uname and _USERNAME_RE.match(uname):
+            mid_seg = f"{topic_seg}/{mid}" if topic_seg else f"{mid}"
+            fb = f"tg://resolve?domain={uname}&post={mid}"
+            if topic_seg:
+                fb += f"&topic={topic_seg}"
+            return (f"https://t.me/{uname}/{mid_seg}", fb)
+        raw_cid = _ctx_or_none(chat_id if chat_id not in (None, "") else ch.get("chat_id"))
+        s = str(raw_cid or "")
+        if s.startswith("-100"):
+            inner = s[4:]
+            if inner.isdigit() and int(inner) > 0:
+                mid_seg = f"{topic_seg}/{mid}" if topic_seg else f"{mid}"
+                fb = f"tg://privatepost?channel={inner}&post={mid}"
+                if topic_seg:
+                    fb += f"&topic={topic_seg}"
+                return (f"https://t.me/c/{inner}/{mid_seg}", fb)
+        # قروب عادي قديم (بلا -100) أو معرّف غير قياسي → لا رابط
+        return (None, None)
+    except Exception:
+        return (None, None)
+
+
+def fallback_for_link(link: Any) -> Optional[str]:
+    """tg:// deep link مطابق لرابط رسالة t.me معروض — سلّم إعادة الإرسال
+    عند BUTTON_URL_INVALID (نفس الوجهة بمخطط بديل). بلا تحليل → None."""
+    p = parse_tme_message_link(link)
+    if not p:
+        return None
+    try:
+        if p["kind"] == "public":
+            fb = f"tg://resolve?domain={p['username']}&post={p['mid']}"
+        else:
+            fb = f"tg://privatepost?channel={p['inner']}&post={p['mid']}"
+        if p.get("topic"):
+            fb += f"&topic={p['topic']}"
+        return fb
+    except Exception:
+        return None
+
+
+def inject_topic(link: Any, topic_id: Any) -> str:
+    """حقن topic_id في رابط رسالة مؤكد قبل msg_id (المواصفة 3-3).
+    الموضوع العام (1) أو رابط فيه موضوع بالفعل أو رابط غير رسالة → كما هو."""
+    try:
+        t = int(topic_id or 0)
+    except Exception:
+        t = 0
+    link_s = str(link or "")
+    if t <= 1:
+        return link_s
+    p = parse_tme_message_link(link_s)
+    if not p or p.get("topic"):
+        return link_s
+    try:
+        if p["kind"] == "public":
+            return f"https://t.me/{p['username']}/{t}/{p['mid']}"
+        return f"https://t.me/c/{p['inner']}/{t}/{p['mid']}"
+    except Exception:
+        return link_s
+
+
+def build_group_root_url(
+    chat: Any = None,
+    chat_id: Any = None,
+    invite_link: Any = None,
+) -> Optional[str]:
+    """جذر القروب — للسجلات/اللوج فقط، ليس وجهة زر «جروب» بعد v17
+    (زر «جروب» يقود الرسالة داخل القروب حصراً — مواصفة الخطوة 3).
+
+    الترتيب: دعوة متاحة ← username نشط ← t.me/c/{inner} — بلا شيء → None.
+    الرابط لا يُبنى من عنوان القروب أبداً."""
+    try:
+        il = str(invite_link or "").strip()
+        if il and il != "#":
+            return il  # سلوك تاريخي متسامح — المستدعي الوحيد يمرر روابط تيليجرام
+        ch = chat or {}
+        _uname_raw = (ch.get("chat_username")
+                      if ch.get("chat_username") is not None
+                      else ch.get("username"))
+        uname = clean_candidate_username(_uname_raw)
+        if uname and _USERNAME_RE.match(uname):
+            return f"https://t.me/{uname}"
+        raw_cid = _ctx_or_none(chat_id if chat_id not in (None, "") else ch.get("chat_id"))
+        s = str(raw_cid or "")
+        if s.startswith("-100"):
+            inner = s[4:]
+            if inner.isdigit() and int(inner) > 0:
+                return f"https://t.me/c/{inner}"
+        return None
+    except Exception:
+        return None
 
 
 def context_from_contact_target(target: Optional[Any]) -> Dict[str, Any]:

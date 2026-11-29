@@ -290,30 +290,37 @@ class _FakeLiveClient:
 class TestSendLadder:
     @pytest.mark.asyncio
     async def test_generic_button_error_no_text_only_success(self):
-        """v11.6 §5.7: BUTTON_URL_INVALID على لوحة t.me فقط = فشل مؤكد →
-        سلّم الإرسال الاحتياطي (لا نسخة نصية تُحسب نجاحاً)."""
-        bot = _FakeAlertBot([
-            (400, {"ok": False, "description": "Bad Request: BUTTON_URL_INVALID"}),
-        ])
-        ok, method, reason = await bot.send(_data(sender_username="user1"))
-        # بلا أزرار tg:// ليُسقطها → لا إعادة نصية بلا أزرار — فشل للمسلّم التالي
-        assert ok is False and "BUTTON_URL_INVALID" in reason
-        assert len(bot.calls) == 1
-        assert "reply_markup" in bot.calls[0]["payload"]
-
-    @pytest.mark.asyncio
-    async def test_generic_button_error_drops_tg_buttons_first(self):
-        """v11.6: رفض عام مع أزرار tg:// → إعادة بلوحة t.me فقط (بقاء زر العرض)."""
+        """v17.0.0 (مواصفة الخطوة 4): BUTTON_URL_INVALID → إعادة فورية
+        بالـ fallback (tg://resolve بدل t.me) — والتنبيه يُسلَّم بالزرين."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_URL_INVALID"}),
             (200, {"ok": True}),
         ])
-        ok, method, reason = await bot.send(_data())  # بلا username → زر مراسلة tg://user
+        ok, method, reason = await bot.send(_data(sender_username="user1"))
         assert ok is True and reason == ""
         assert len(bot.calls) == 2
         kb1 = (bot.calls[1]["payload"].get("reply_markup") or {}).get("inline_keyboard", [[]])[0]
-        # أزرار tg:// أُسقطت — ما بقي لوحة t.me صالحة
-        assert all(str(b["url"]).startswith("https://t.me/") for b in kb1)
+        assert any(str(b["url"]).startswith("tg://") for b in kb1)
+
+    @pytest.mark.asyncio
+    async def test_generic_button_error_drops_tg_buttons_first(self):
+        """v17.0.0 (مواصفة الخطوة 4): BUTTON_URL_INVALID → إعادة فورية
+        بالـ fallback ثم بلا أزرار معطوبة عند فشل الـ fallback (النص يبقى
+        بروابطه القابلة للنقر — لا استثناء يوقف التنبيه)."""
+        bot = _FakeAlertBot([
+            (400, {"ok": False, "description": "Bad Request: BUTTON_URL_INVALID"}),
+            (400, {"ok": False, "description": "Bad Request: BUTTON_URL_INVALID"}),
+            (200, {"ok": True}),
+        ])
+        ok, method, reason = await bot.send(_data())  # بلا username → زر مراسلة openmessage
+        assert ok is True and reason == ""
+        assert len(bot.calls) == 3
+        kb1 = (bot.calls[1]["payload"].get("reply_markup") or {}).get("inline_keyboard", [[]])[0]
+        # المحاولة الثانية: نفس وجهة الرسالة بمخطط tg:// البديل
+        assert any(str(b["url"]).startswith("tg://resolve?") or
+                   str(b["url"]).startswith("tg://privatepost?") for b in kb1)
+        kb2 = (bot.calls[2]["payload"].get("reply_markup") or {})
+        assert not kb2  # الأزرار المعطوبة حُذفت — النص فقط
 
     @pytest.mark.asyncio
     async def test_persistent_button_error_uses_live_client(self):
@@ -357,14 +364,19 @@ class TestSendLadder:
 
     @pytest.mark.asyncio
     async def test_button_user_error_with_tme_button_never_text_retries(self):
-        """العقد v10.8 محفوظ: BUTTON_USER_* بلا زر tg://user → لا إعادة نص —
-        client fallback ثم فشل (حسابات المستخدمين)."""
+        """v17.0.0 (مواصفة الخطوة 4): رفض BUTTON_USER_* → إعادة فورية
+        بالمرشّح التالي من contact_candidates (سلّم موحّد بلا شرط زر tg://)
+        — التنبيه يُسلَّم ولا يضيع."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
+            (200, {"ok": True}),
         ])
         ok, method, reason = await bot.send(_data(sender_username="user1"))
-        assert ok is False and "BUTTON_USER_INVALID" in reason
-        assert len(bot.calls) == 1  # لا إعادة عبر Bot API
+        assert ok is True and reason == ""
+        assert len(bot.calls) == 2  # إعادة واحدة عبر Bot API بالمرشّح التالي
+        kb1 = (bot.calls[1]["payload"].get("reply_markup") or {}).get("inline_keyboard", [[]])[0]
+        # v17.1: المرشّح التالي بعد username هو tg://user?id
+        assert any(str(b.get("url")).startswith("tg://user?id=") for b in kb1)
 
 
 # ══ ══ ══ v11.3: فحص كيان اسم المرسل + الإصلاح الذاتي ══ ══ ══

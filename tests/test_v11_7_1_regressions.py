@@ -130,7 +130,10 @@ class TestTgUserBlockedMemory:
         # إرسال واحد فقط — بلا إعادة بعد رفض (pre-heal)
         assert len(bot.calls) == 1
         kb = _buttons_of(bot.calls[0]["payload"])
-        assert all(b.get("text") != "مراسلة" for b in kb), "pre-heal must omit contact button"
+        # v17.1: pre-heal يبدأ بزر callback الاحتياطي «مراسلة» (بلا مرشّح URL
+        # مهدور) — خيار التواصل يبقى لا يُحذف كلياً
+        assert any(b.get("callback_data", "").startswith("contactinfo_")
+                   for b in kb), "pre-heal must use callback contact button"
         assert bot.last_tier == "T2"
 
     @pytest.mark.asyncio
@@ -147,17 +150,19 @@ class TestTgUserBlockedMemory:
         )
         assert ok is True and method == "mention_button"
         kb = _buttons_of(bot.calls[0]["payload"])
-        assert any(b.get("url", "").startswith("tg://user?id=") for b in kb)  # v14.7.0
+        # v17.1: زر المعرّف الأول tg://user?id (مسار MTProto-first)
+        assert any(b.get("url", "").startswith("tg://user?id=") for b in kb)
 
     @pytest.mark.asyncio
-    async def test_r6_rejection_marks_memory_next_send_single_call(self):
-        """رفض BUTTON_USER_INVALID الفعلي يعلّم الذاكرة — التنبيه التالي
-        لنفس المرسل محاولة واحدة فقط (لا إرسال مرفوض + إعادة)."""
+    async def test_r6_exhaustion_marks_memory_next_send_single_call(self):
+        """v17.1: نُفدت مرشّحات URL كلها (رفض BUTTON_USER_* فعلي) يعلّم
+        الذاكرة — التنبيه التالي لنفس المرسل يبدأ بزر callback الاحتياطي
+        من محاولة واحدة حصراً (pre-heal)."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
+            (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (200, {"ok": True}),
-            (200, {"ok": True}),
-        ])
+        ], max_retries=5)
         ok1, _, _ = await bot.send(
             _data(sender_username=None, chat_username="sultanu1999"),
             msg_link="https://t.me/sultanu1999/531011",
@@ -166,7 +171,7 @@ class TestTgUserBlockedMemory:
         assert ok1 is True
         assert is_tg_user_blocked(SENDER_ID) is True
         calls_first = len(bot.calls)
-        # التنبيه التالي: pre-heal — محاولة واحدة ناجحة حصراً
+        # التنبيه التالي: pre-heal (callback) — محاولة واحدة ناجحة حصراً
         ok2, _, _ = await bot.send(
             _data(sender_username=None, chat_username="sultanu1999"),
             msg_link="https://t.me/sultanu1999/531012",
@@ -174,14 +179,16 @@ class TestTgUserBlockedMemory:
         )
         assert ok2 is True
         assert len(bot.calls) == calls_first + 1
+        kb2 = _buttons_of(bot.calls[-1]["payload"])
+        assert any(b.get("callback_data", "").startswith("contactinfo_") for b in kb2)
 
 
 # ═══════════════════ r7: عدّ الأزرار الفعلي ════════════════════════════
 class TestEmitAlertLogActualCount:
     @pytest.mark.asyncio
     async def test_r7_alert_log_reports_actual_buttons_after_drop(self):
-        """بعد رفض tg://user وإعادة البناء بلا زر «مراسلة»: [ALERT] يعرض
-        buttons=1/2 (المُسلَّم فعلاً) لا 2/2 (المتوقع قبل البناء)."""
+        """بعد رفض tg://user وإعادة البناء بالمرشّح التالي: [ALERT] يعرض
+        عدد الأزرار المُسلَّم فعلاً (2/2 — سلّم v17.1 يرقّي المرشّح بدل الإسقاط)."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (200, {"ok": True}),
@@ -218,7 +225,9 @@ class TestEmitAlertLogActualCount:
         assert ok is True
         lines = [c for c in captured if "[ALERT]" in c]
         assert lines, "no [ALERT] line emitted"
-        assert "buttons=1/2" in lines[-1], f"expected delivered 1/2, got: {lines[-1]}"
+        # v17.1: بعد رفض tg://user?id يتقدّم السلّم للمرشّح التالي — اللوحة
+        # المسلَّمة ما زالت بالزرين (مراسلة openmessage + جروب) = 2/2
+        assert "buttons=2/2" in lines[-1], f"expected delivered 2/2, got: {lines[-1]}"
 
     def test_r7b_sync_helper_updates_built_buttons(self):
         """_sync_built_buttons يزامن اللوحة الفعلية — الأساس وراء العدّ الصادق."""

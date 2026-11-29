@@ -51,6 +51,12 @@ from telethon.sessions import StringSession
 # v11.3: فحص قابلية نقر اسم المرسل + الإصلاح الذاتي — المصدر الموحد للموضع
 # (contact_target) حتى لا يتشعب حساب الإزاحة في ملفات متعددة.
 from contact_target import SENDER_LABEL, metric_inc, utf16_len  # noqa: E402
+# v17.0.0: تسميات البطاقة المجمدة — تحليل معلومات زر «مراسلة» الاحتياطي
+from contact_target import (  # noqa: E402
+    CARD_NAME_PREFIX,
+    MSG_LINK_LABEL,
+    SENDER_ID_LABEL,
+)
 # v16.3.0: بوابة السلك — نفس عقد شكل الروابط المستخدم في Bot API ومسار
 # الحسابات (unified_alerts.card) كي لا يصل رابط مشوّه إلى MTProto أبداً.
 from unified_alerts.card import is_safe_button_url  # noqa: E402
@@ -118,11 +124,15 @@ class AlertBotClient:
     """عميل بوت التنبيهات الحي — يستقبل Callbacks ويرسل أزراراً حقيقية.
 
     * بلا توكن → start() تعيد False بلا أي استثناء (السلوك القديم محفوظ).
-    * المعالج الحي: CallbackQuery بنمط ^copy_ → نافذة منبثقة بنص التنبيه
+    * المعالج الحي 1: CallbackQuery بنمط ^copy_ → نافذة منبثقة بنص التنبيه
       الأصلي من DB (get_alert_text_by_hash ← get_message_text_by_hash).
+    * المعالج الحي 2 (v17.0.0 — مواصفة الخطوة 4): CallbackQuery بنمط
+      ^contactinfo_ → زر «مراسلة» الاحتياطي (غياب أي رابط) — يرد البوت
+      برسالة فيها المتاح (يوزرنيم، ID، رابط الرسالة) كنص قابل للنسخ.
     * send_buttons(): إرسال HTML + صفوف أزرار (نفس بنية build_alert_buttons:
-      {"text","url"} | {"text","copy_text"}) عبر MTProto — طبقة الإرسال
-      الاحتياطية لسلّم alert_bot. زر بلا نوع معروف يُحذف بصدق (لا زر ميت).
+      {"text","url"} | {"text","callback_data"} | {"text","copy_text"}) عبر
+      MTProto — طبقة الإرسال الاحتياطية لسلّم alert_bot. زر بلا نوع معروف
+      يُحذف بصدق (لا زر ميت).
     """
 
     def __init__(
@@ -202,6 +212,12 @@ class AlertBotClient:
         async def _copy_cb(event: Any) -> None:  # pragma: no cover - wiring only
             await self._handle_copy_callback(event)
 
+        # v17.0.0 (مواصفة الخطوة 4): زر «مراسلة» الاحتياطي — عند الضغط يرد
+        # البوت برسالة فيها المتاح (يوزرنيم، ID، رابط الرسالة) كنص قابل للنسخ.
+        @client.on(events.CallbackQuery(pattern=rb"^contactinfo_"))
+        async def _contactinfo_cb(event: Any) -> None:  # pragma: no cover - wiring only
+            await self._handle_contactinfo_callback(event)
+
     @staticmethod
     def _same_chat(a: Any, b: Any) -> bool:
         """v11.8.2 (F-26): مقارنة معرّف محادثة متسامحة مع الصيغتين
@@ -242,6 +258,128 @@ class AlertBotClient:
             await event.answer((text or "النص غير متوفر")[:200], alert=True)
         except Exception as e:
             logger.debug(f"copy callback error: {type(e).__name__}")
+            try:
+                await event.answer("حدث خطأ", alert=True)
+            except Exception:
+                pass
+
+    async def _handle_contactinfo_callback(self, event: Any) -> None:
+        """v17.1 (تحديث المالك): زر «مراسلة» الاحتياطي — عند الضغط يجيب البوت
+        منبثقاً answer(alert=True) بالمعلومات المتاحة (يوزرنيم، ID، رابط
+        الرسالة).
+
+        * النص ≤ ~200 حرف → نافذة منبثقة alert=True (فوري، بلا رسالة).
+        * أطول من ذلك → رسالة خاصة لمن ضغط (parse_mode=None — قابل للنسخ).
+        * تعذر الخاص → نسخة مختصرة في القناة (سطر واحد بالمتاح فقط).
+        * تعذر كل ذلك → رفض منبثق صادق — بلا استثناء يصلع أبداً.
+        * المعلومات تُقرأ من نص البطاقة المرفقة بالزر نفسه (الصيغة المرجعية
+          المجمدة v14.9.3: 👤 … / المرسل : ID … / رابط الرساله : …) — بلا
+          أي طلب شبكة وبلا كشف بيانات خارج مجموعة الهدف.
+        * حارس المحادثة (نفس F-26): أي ضغطة من محادثة أخرى تُرفض عاماً."""
+        try:
+            if not self._same_chat(getattr(event, "chat_id", None), self.target_chat_id):
+                logger.warning(
+                    "contactinfo_ callback from UNEXPECTED chat "
+                    f"(chat_id={getattr(event, 'chat_id', '?')}) — denied (F-26)"
+                )
+                await event.answer("غير متاح هنا", alert=True)
+                return
+            # المعرّف من الحمولة (احتياط إن تعذر قراءة البطاقة)
+            # (لا إجابة مبكرة هنا — أول إجابة تفوز على تيليجرام والإجابة
+            #  المنبثقة/الصامتة تُقرر لاحقاً حسب طول النص والمسار)
+            _sid_txt = ""
+            try:
+                _sid_txt = bytes(event.data).decode("utf-8", "ignore").split("_", 1)[1]
+            except Exception:
+                _sid_txt = ""
+            username = ""
+            sender_id = _sid_txt
+            msg_link = ""
+            card = ""
+            try:
+                msg = getattr(event, "message", None)
+                card = str(getattr(msg, "raw_text", "") or "")
+            except Exception:
+                card = ""
+            for line in card.splitlines():
+                ls = line.strip()
+                if not username and ls.startswith(CARD_NAME_PREFIX):
+                    _head = ls[len(CARD_NAME_PREFIX):].strip()
+                    if _head.startswith("@"):
+                        username = _head.split()[0] if _head.split() else ""
+                if not sender_id and ls.startswith(SENDER_ID_LABEL):
+                    _idv = ls[len(SENDER_ID_LABEL):].strip()
+                    if _idv.startswith("ID "):
+                        sender_id = _idv[3:].strip()
+                if not msg_link and ls.startswith(MSG_LINK_LABEL):
+                    _lv = ls[len(MSG_LINK_LABEL):].strip()
+                    if _lv.startswith(("https://t.me/", "http://t.me/")):
+                        msg_link = _lv.split()[0] if _lv.split() else ""
+            lines = ["معلومات المرسل — للنسخ:"]
+            if username:
+                lines.append(f"اليوزرنيم: {username}")
+            if sender_id:
+                lines.append(f"المعرف: ID {sender_id}")
+            if msg_link:
+                lines.append(f"رابط الرسالة: {msg_link}")
+            if len(lines) == 1:
+                lines.append("(لا توجد معلومات متاحة)")
+            info_text = "\n".join(lines)
+            # v17.1 (تحديث المالك): منبثق alert=True عندما يكتوي النص في
+            # الحد (~200 حرفاً — سقف تيليجرام للنافذة المنبثقة)؛ أطول من ذلك
+            # → رسالة خاصة لمن ضغط؛ وإن تعذر إرسال الخاص → نسخة مختصرة في
+            # القناة؛ وإن تعذر ذلك أيضاً → رفض منبثق صادق. بلا استثناء يصلع.
+            if len(info_text) <= 200:
+                try:
+                    await event.answer(info_text, alert=True)
+                    return
+                except Exception as e:
+                    logger.debug(f"contactinfo alert answer failed: {type(e).__name__}")
+            else:
+                try:
+                    await event.answer()
+                except Exception as e:
+                    logger.debug(f"contactinfo silent answer failed: {type(e).__name__}")
+            # المسار الطويل — رسالة خاصة لمن ضغط (الضغط على زر البوت يجعل
+            # المحادثة الخاصة متاحة له؛ فشلها محتمل فالسقوط للقناة مضمون).
+            _answered = False
+            try:
+                _clid = getattr(event, "sender_id", None)
+                if _clid:
+                    await event.client.send_message(_clid, info_text, parse_mode=None)
+                    _answered = True
+            except Exception as e:
+                logger.debug(f"contactinfo private send failed: {type(e).__name__}")
+            if _answered:
+                # إخفاء مؤشر التحميل عند من ضغط (إجابة ثانية بلا ضرر)
+                try:
+                    await event.answer()
+                except Exception:
+                    pass
+                return
+            # نسخة مختصرة في القناة — سطر واحد بالمتاح فقط
+            _parts = [
+                p.strip() for p in lines[1:]
+                if p.strip() and p.strip() != "(لا توجد معلومات متاحة)"
+            ]
+            short_copy = ("معلومات المرسل: " + " — ".join(_parts)) if _parts \
+                else "معلومات المرسل: غير متاحة"
+            if len(short_copy) > 200:
+                short_copy = short_copy[:197].rstrip() + "…"
+            try:
+                await event.respond(short_copy, parse_mode=None)
+                try:
+                    await event.answer()
+                except Exception:
+                    pass
+            except Exception as e:
+                logger.debug(f"contactinfo respond failed: {type(e).__name__}")
+                try:
+                    await event.answer("تعذر إرسال المعلومات", alert=True)
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.debug(f"contactinfo callback error: {type(e).__name__}")
             try:
                 await event.answer("حدث خطأ", alert=True)
             except Exception:

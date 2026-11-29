@@ -399,8 +399,8 @@ def _card_plain_text() -> str:
         "text": TEXT, "chat_id": CHAT_ID, "message_id": 531011,
     }
     built = build_alert_html(data, None,
-                             msg_link="https://t.me/src/531011",
-                             group_link="https://t.me/src")
+                             msg_link="https://t.me/src_group/531011",
+                             group_link="https://t.me/src_group")
     import re as _re
     return _re.compile(r"<[^>]+>").sub("", built["text"])
 
@@ -412,7 +412,7 @@ def _expected_prefix() -> str:
         {"sender_id": SENDER_ID, "sender_username": "Lara507",
          "sender_first_name": "هناء", "sender_last_name": "العنزي",
          "text": TEXT, "chat_id": CHAT_ID, "message_id": 531011},
-        None, msg_link="https://t.me/src/531011", group_link="https://t.me/src")
+        None, msg_link="https://t.me/src_group/531011", group_link="https://t.me/src_group")
     return mon.normalize_for_fingerprint(mon.visible_card_text(built["text"]))[:48]
 
 
@@ -476,7 +476,7 @@ class TestDeliveryVerifierFixed:
              "sender_first_name": "هناء", "sender_last_name": "العنزي",
              "text": "رسالة مختلفة تماما عن اي شي اخر نهائيا",
              "chat_id": CHAT_ID, "message_id": 531011},
-            None, msg_link="https://t.me/src/531011", group_link="https://t.me/src")))[:48]
+            None, msg_link="https://t.me/src_group/531011", group_link="https://t.me/src_group")))[:48]
         card = SimpleNamespace(out=True, message=_card_plain_text(),
                                date=datetime.now(timezone.utc) - timedelta(seconds=5))
         ui = _FakeAlertUI([card])
@@ -496,8 +496,8 @@ class TestUnifiedCardCompleteness:
             **kw,
         }
         return build_alert_html(data, None,
-                                msg_link="https://t.me/src/531011",
-                                group_link="https://t.me/src")
+                                msg_link="https://t.me/src_group/531011",
+                                group_link="https://t.me/src_group")
 
     def test_card_has_bot_name_sender_and_label(self):
         """البطاقة الكاملة — الصيغة المرجعية الموحدة v14.9.3:
@@ -507,7 +507,7 @@ class TestUnifiedCardCompleteness:
         assert t.startswith('👤 <a href="https://t.me/Lara507">@Lara507</a>\n')
         assert "\nالمرسل : ID 6079171409\n" in t
         assert "\nنص الرساله :\n" in t
-        assert "\nرابط الرساله : https://t.me/src/531011" in t
+        assert "\nرابط الرساله : https://t.me/src_group/531011" in t
         assert TEXT in t
 
     def test_card_has_both_buttons_with_correct_targets(self):
@@ -515,7 +515,7 @@ class TestUnifiedCardCompleteness:
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
         assert set(by_text) == {"جروب", "@Lara507"}  # v14.9.2
-        assert by_text["جروب"]["url"] == "https://t.me/src/531011"  # v16.5.0: الرسالة داخل القروب
+        assert by_text["جروب"]["url"] == "https://t.me/src_group/531011"  # v16.5.0: الرسالة داخل القروب
         assert by_text["@Lara507"]["url"] == "https://t.me/Lara507"
 
     def test_no_username_still_reachable_and_complete(self):
@@ -527,7 +527,9 @@ class TestUnifiedCardCompleteness:
         assert "— @" not in t  # لا @username مُختلق
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
-        # v14.9.3: زر المرسل باسم الظاهر بنفس وسيلة الوصول
+        # v17.1: زر المرسل باسم الظاهر برابط tg://user?id (المرشّح الأول)
+        # (tg://user?id ممنوع في الأزرار — BUTTON_USER_INVALID؛ مرساة الاسم
+        # في النص تبقى tg://user?id كـmention مع fallback للنص العادي)
         assert by_text["هناء العنزي"]["url"] == f"tg://user?id={SENDER_ID}"
 
     def test_long_text_truncated_with_marker_not_silently(self):

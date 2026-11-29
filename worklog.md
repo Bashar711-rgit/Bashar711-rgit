@@ -1372,3 +1372,25 @@ PostgreSQL الدائمة: **عادت ومُثبتة** (اتصال + كتابة 
 ### الاختبارات
 - **tests/test_two_buttons_v16_4.py (10 اختبارات)**: MTProto أولاً بالزرين (صفر نداء Bot API)، المرسل المحجوب في الذاكرة السلبية يستعيد زره، username/قناة لمساسان، فشل MTProto → T2 كما هو، بلا عميل كما هو، استثناء العميل لا يكسر، كاشف الوحدات، سجل [ALERT] tier=T6/contact=B2، T5 القديم كما هو.
 - **السويت الكاملة: 1293 اختبار — 1241 ناجح (الأساس 1231 + 10 الجديدة)، 52 فاشل = نفس فاشلات dashboard القديمة المثبتة على إصدار قديم حرفياً (39+10+3) — صفر انحدار.**
+
+---
+
+## 2026-11-29 — v17.1 — توحيد بناء روابط الأزرار + سلّم المرشّحين (تحديث مواصفة المالك)
+
+### جوهر التغيير (مصدر واحد للحقيقة: message_context.py)
+1. **contact_candidates سلّم واحد**: username نشط صالح ← `tg://user?id={sid}` (يُسلّم عبر مسار MTProto-first القائم T6 — لا Bot API وحده) ← `tg://openmessage?user_id={sid}`؛ محذوف/مخفي/sid≤0 → []. سلّم BUTTON_USER_* يتقدم بين المرشحين، ثم يُحذف زر المراسلة (URL) فقط ويحلّ مكانه **زر callback الاحتياطي**، ولا استثناء يوقف التنبيه.
+2. **زر «جروب»**: عند غياب msg_id صالح يرجع لجذر القروب بدل الحذف (`group_link=root` — دعوة/username/t.me/c/{inner}؛ الجذر المُحلول من المستدعي يُحترم حين يخفق البناء الداخلي)، ويُحذف فقط إن لم يوجد أي رابط إطلاقاً. من عنوان القروب لا يُبنى رابط أبداً.
+3. **رد callback «مراسلة»**: `answer(alert=True)` منبثق للنص ≤~200 حرفاً؛ أطول → رسالة خاصة لمن ضغط؛ تعذر الخاص → نسخة مختصرة (≤200 حرف) في القناة؛ تعذر كل ذلك → رفض منبثق صادق. حارس المحادثة F-26 كما هو.
+4. **اللوغ الموحد**: `contact=username|user_id|openmessage|callback|none` و`group_link=public|private|topic|root|fallback|none` — من الأزرار المرفقة فعلاً.
+5. **الذاكرة السلبية**: تُعلَّم عند نُفاد المرشّحات كافة (أدق من أول رفض) — pre-heal يبدأ بزر callback مباشرة (لا إرسال مهدور ولا حذف كامل لخيار التواصل)، ومسار MTProto-first الحي ما زال يمنح tg://user?id فرعته قبل الذاكرة.
+
+### الملفات
+- message_context.py: contact_candidates (+tg://user?id)، build_contact_action (kind=tg_user + تخطي tg:// عند الذاكرة).
+- alert_bot.py: build_alert_buttons (مرشّح tg://user?id + جذر القروب + force_contact_callback)، _build_payload، سلّم send() (تقدم المرشحين ← callback)، pre-heal→callback، _emit_alert_log (user_id/root).
+- alert_ui.py: _handle_contactinfo_callback (منبثق ← خاص ← نسخة قناة مختصرة)، حذف الإجابة المبكرة (أول إجابة تفوز على تيليجرام).
+- unified_alerts/card.py: بوابة السلك تمر أزرار callback_data وtg://user?id/resolve/privatepost بأشكال صارمة.
+
+### الاختبارات (离线 — بلا شبكة)
+- tests/test_v17_buttons_spec.py موسّع (سلّم المرشحين، جذر القروب، callback بعد النُفاد، منبثق/خاص/قناة، اللوغ user_id/root).
+- تحديث القيم الذهبية في test_message_context / test_alert_bot_v10_8 / test_two_buttons_v16_4 / test_alert_regression / test_alert_template_v11_6 / test_alert_ui_v11 / test_contact_target_v11_2 / test_v11_7_1_regressions / test_v12_4_dedup_hardening.
+- **السويت الكاملة: 1350 اختبار — 1297 ناجح، 53 فاشل = نفس فاشلات dashboard القديمة المثبتة — صفر انحدار جديد.**

@@ -82,6 +82,7 @@ GOLDEN = {
         ),
         "bot_buttons": [
             # بلا username: زر المرسل باسم الظاهر بنفس وسيلة الوصول (v14.9.3)
+            # v17.1: مرشّح المعرّف الأول tg://user?id — مسار MTProto-first
             {"text": "سارة", "url": "tg://user?id=777000222"},
             {"text": "جروب", "url": "https://t.me/c/1234567890/456"},  # v16.5.0
         ],
@@ -95,7 +96,8 @@ GOLDEN = {
         ),
         # بلا روابط → تُحذف أزرار التنقل بصدق (لا روابط وهمية) — ولا سطر رابط
         "bot_buttons": [
-            {"text": "خالد", "url": "tg://user?id=888000333"},  # بلا username: اسم الظاهر (v14.9.3)
+            # v17.1: زر المعرّف tg://user?id (الاسم الظاهر — مسار MTProto-first)
+            {"text": "خالد", "url": "tg://user?id=888000333"},
         ],
     },
     "S4_unknown_title": {
@@ -324,7 +326,7 @@ class TestAlertRegression:
         assert "<blockquote>" not in edit_payload["text"]
         # نفس الأزرار بقيت على الرسالة المعدّلة — زر المرسل (اسم الظاهر) ثم زر جروب
         row = edit_payload["reply_markup"]["inline_keyboard"][0]
-        assert row[0]["url"] == "tg://user?id=777000222"  # بلا username: وسيلة الوصول البديلة (v14.9.3)
+        assert row[0]["url"] == "tg://user?id=777000222"  # v17.1: زر المعرّف tg://user?id (مسار MTProto-first)
         assert row[0]["text"] == "سارة"
         # زر جروب يقود رابط الرسالة داخل القروب (v16.5.0 — نفس وجهة سطر «رابط الرساله :»)
         assert "https://t.me/c/1234567890/456" in [b["url"] for b in row]

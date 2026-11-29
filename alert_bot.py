@@ -1,6 +1,38 @@
 #!/usr/bin/env python3
 """
-alert_bot.py - v15.0.0 Alert Bot - نظام مراسلة المرسل + واجهة التنبيهات الموحدة.
+alert_bot.py - v17.1 Alert Bot - نظام مراسلة المرسل + واجهة التنبيهات الموحدة.
+
+v17.1 — توحيد بناء روابط الأزرار (تحديث مواصفة المالك — مصدر واحد للحقيقة):
+  * message_context.py هو المصدر الوحيد لكل روابط تيليجرام:
+      - contact_candidates(sender_id, usernames, deleted) — سلّم مرشّحي
+        زر «مراسلة»: username نشط صالح (regex ^[A-Za-z][A-Za-z0-9_]{4,31}$
+        بعد إزالة @/المسافات — usernames النشطة لا username وحده) ←
+        tg://user?id={sid} (عبر مسار MTProto-first القائم) ←
+        tg://openmessage?user_id={sid} ← لا شيء (محذوف/مخفي/sid=0).
+      - build_group_urls(chat, chat_id, message) — (primary, fallback) لزر
+        «جروب»/سطر «رابط الرساله»: عام t.me/{u}/{mid} (fallback
+        tg://resolve?domain={u}&post={mid})، خاص -100 t.me/c/{inner}/{mid}
+        (fallback tg://privatepost?channel={inner}&post={mid})، topics قبل
+        msg (General=1 لا يُضاف)، قروب قديم/بلا msg → (None, None).
+  * زر «مراسلة» (v17.1 — سلّم المرشّحين): username نشط ← tg://user?id
+    (يُسلّم عبر مسار MTProto-first القائم — Bot API وحده قد يرفضه
+    BUTTON_USER_* فيتقدّم السلّم) ← tg://openmessage ← زر callback
+    الاحتياطي. المحذوف/المخفي/بلا معرّف لا مرشّح له. tg://user?id يبقى
+    مسموحاً كمرساة mention داخل نص HTML مع fallback للنص العادي (heal).
+  * زر «جروب» يقود **الرسالة داخل القروب** حصراً — نفس الرابط المعروض في
+    سطر «رابط الرساله :» بالنص؛ بلا msg_id صالح يرجع الزر لجذر القروب
+    (group_link=root) — ويُحذف فقط إن لم يوجد أي رابط إطلاقاً. ومن
+    عنوان القروب لا يُبنى رابط أبداً.
+  * زر callback احتياطي «مراسلة» (غياب أي مرشّح رابط أو نُفدت المرشّحات
+    عند BUTTON_USER_*): عند الضغط يجيب البوت منبثقاً alert=True؛ وإن
+    زاد النص عن ~200 حرف أُرسل رسالة خاصة لمن ضغط؛ وإن تعذر ذلك وصلت
+    نسخة مختصرة في القناة (alert_ui). المرسل المخفي (هوية قناة) بلا زر.
+  * الإرسال الآمن: BUTTON_USER_* → إعادة فورية بالمرشّح التالي من
+    contact_candidates ثم زر callback الاحتياطي؛ BUTTON_URL_INVALID →
+    إعادة فورية بالـ fallback (tg://resolve/tg://privatepost)؛ فشل →
+    إرسال التنبيه بدون الأزرار المعطوبة. لا استثناء يوقف التنبيه أبداً.
+  * اللوغ: contact=username|user_id|openmessage|callback|none و
+    group_link=public|private|topic|root|fallback|none (سجل [ALERT] واحد).
 
 v15.0.0 — الأزرار فعّالة لكل تنبيه (طلب المالك):
   * فحص عضوية استباقي قبل الإرسال (_pre_send_membership_check, TTL-driven
@@ -200,6 +232,19 @@ from message_context import (  # noqa: E402
     is_tg_user_blocked as _tg_user_is_blocked,
     mark_tg_user_blocked as _mark_tg_user_blocked,
 )
+# v17.0.0 (مواصفة المالك): المصدر الوحيد لروابط المراسلة/القروب/الرسالة —
+# لا يبني هذا الملف أي رابط يدوياً بعد الآن؛ كل الأشكال تمر من message_context.
+from message_context import (  # noqa: E402
+    build_group_root_url as _mc_build_group_root_url,
+    build_group_urls as _mc_build_group_urls,
+    clean_candidate_username as _mc_clean_username,
+    contact_candidates as _mc_contact_candidates,
+    fallback_for_link as _mc_fallback_for_link,
+    get_contact_callback_prefix as _contact_cb_prefix,
+    inject_topic as _mc_inject_topic,
+    is_active_username as _mc_is_active_username,
+    parse_tme_message_link as _mc_parse_tme_link,
+)
 
 BOT_API_BASE = "https://api.telegram.org"
 # حد تيليجرام الأقصى لنص الرسالة — الحاجز الوحيد المسموح لتقصير المحتوى.
@@ -219,8 +264,9 @@ BTN_CONTACT = "مراسلة"   # بلا username فقط (زر tg:// أو وسي�
 BTN_VIEW = "عرض الرسالة"  # محتفظ به للتوافق الخلفي — لم يعد يُبنى (v16.5.0)
 BTN_GROUP = "جروب"        # زر القروب — يفتح الرسالة داخل القروب (v16.5.0)
 
-# أخطاء زر tg://user — يُعاد الإرسال بدون زر «مراسلة» فقط (بقية الأزرار
-# تبقى، ورابط الاسم يبقى في النص).
+# أخطاء زر tg://user — يُعاد الإرسال بالمرشّح التالي من contact_candidates،
+# وإن نُفدت المرشّحات يُحذف زر «مراسلة» (بقية الأزرار تبقى، ورابط الاسم
+# يبقى في النص).
 BUTTON_USER_ERRORS = ("BUTTON_USER_INVALID", "BUTTON_USER_PRIVACY_RESTRICTED")
 
 # v11.6: أخطاء أزرار عامة أخرى — **لا يُعاد إرسال نسخة نصية بلا أزرار
@@ -229,13 +275,18 @@ BUTTON_USER_ERRORS = ("BUTTON_USER_INVALID", "BUTTON_USER_PRIVACY_RESTRICTED")
 #   2) إن رُفضت هي الأخرى: فشل مؤكد → سلّم الإرسال الاحتياطي (AlertBotClient
 #      MTProto بالأزرار ثم حسابات المستخدمين) — التنبيه لا يضيع والأزرار
 #      لا تُسقط صامتة كنتيجة "نجاح".
+# v17.0.0: BUTTON_URL_INVALID حُذف من هذه المجموعة — صار له سلّم خاص
+# (مواصفة الخطوة 4): إعادة فورية بالـ fallback ثم إرسال بلا أزرار معطوبة.
 GENERIC_BUTTON_ERRORS = (
-    "BUTTON_URL_INVALID",
     "BUTTON_DATA_INVALID",
     "BUTTON_TYPE_INVALID",
     "BUTTON_TEXT_INVALID",
     "REPLY_MARKUP_INVALID",
 )
+
+# v17.0.0 (مواصفة الخطوة 4): رفض URL → إعادة فورية بالـ fallback
+# (tg://resolve/tg://privatepost بدل t.me) ثم إرسال بلا أزرار معطوبة.
+URL_INVALID_ERROR = "BUTTON_URL_INVALID"
 
 # أنواع المرسل التي لا يُبنى لها زر tg://user?id إطلاقاً (spec #18 —
 # لا اختلاق معلومات: قناة/محذوف/بلا هوية ليسوا مستخدمين reachable).
@@ -266,38 +317,32 @@ def _tme_inner_id(chat_id: Any) -> Optional[str]:
 
 
 def build_message_link(data: Dict[str, Any], chat_username: Optional[str] = None) -> Optional[str]:
-    """رابط الرسالة الحقيقي: عام → t.me/{u}/{id}؛ خاص -100 → t.me/c/{inner}/{id}.
-
-    v11.0: مجموعات المنتديات (topics) → t.me/{u}/{topic}/{id} و
-    t.me/c/{inner}/{topic}/{id} — topic_id يُقرأ من data (يلتقطه
-    _event_to_dict) فيفتح الرابط داخل الموضوع الصحيح فعلياً."""
-    message_id = data.get("message_id")
-    if not message_id:
-        return None
-    topic = data.get("topic_id")
-    mid = f"{topic}/{message_id}" if topic else f"{message_id}"
-    uname = _clean_username(chat_username) or _clean_username(data.get("chat_username"))
-    if uname:
-        return f"{_TG_URL}{uname}/{mid}"
-    inner = _tme_inner_id(data.get("chat_id"))
-    if inner:
-        return f"{_TG_URL}c/{inner}/{mid}"
-    return None
+    """رابط الرسالة الحقيقي — v17.0.0: غلاف على message_context.build_group_urls
+    (المصدر الوحيد): عام → t.me/{u}/{id}؛ خاص -100 → t.me/c/{inner}/{id}؛
+    topics → t.me/{u}/{topic}/{id} و t.me/c/{inner}/{topic}/{id} — والموضوع
+    العام General (1) لا يُضاف. اليوزرنيم يُقبَل فقط بشكله الصالح، وmsg_id
+    غير الصالح/القروب القديم → None (لا روابط ميتة)."""
+    primary, _fb = _mc_build_group_urls(
+        {"chat_username": chat_username if chat_username is not None
+         else (data or {}).get("chat_username"),
+         "topic_id": (data or {}).get("topic_id")},
+        (data or {}).get("chat_id"),
+        {"message_id": (data or {}).get("message_id")},
+    )
+    return primary
 
 
 def build_group_link(data: Dict[str, Any], chat_username: Optional[str] = None,
                      invite_link: Optional[str] = None) -> Optional[str]:
-    """رابط المجموعة: رابط دعوة متاح → t.me/{u} → t.me/c/{inner} — لا روابط وهمية."""
-    il = str(invite_link or "").strip()
-    if il and il != "#":
-        return il
-    uname = _clean_username(chat_username) or _clean_username(data.get("chat_username"))
-    if uname:
-        return f"{_TG_URL}{uname}"
-    inner = _tme_inner_id(data.get("chat_id"))
-    if inner:
-        return f"{_TG_URL}c/{inner}"
-    return None
+    """رابط جذر المجموعة — v17.0.0: غلاف على message_context.build_group_root_url
+    (المصدر الوحيد). للسجلات/اللوج فقط — ليس وجهة زر «جروب» بعد v17
+    (الزر يقود الرسالة داخل القروب حصراً — مواصفة الخطوة 3)."""
+    return _mc_build_group_root_url(
+        {"chat_username": chat_username if chat_username is not None
+         else (data or {}).get("chat_username")},
+        (data or {}).get("chat_id"),
+        invite_link,
+    )
 
 
 def build_alert_buttons(
@@ -310,71 +355,103 @@ def build_alert_buttons(
     copy_text: Optional[str] = None,
     contact_url: Optional[str] = None,
     sender_type: Optional[str] = None,
+    contact_candidates: Optional[List[str]] = None,
+    contact_candidate_index: int = 0,
+    group_url_fallback: Optional[str] = None,
+    force_contact_callback: bool = False,
 ) -> List[List[Dict[str, Any]]]:
-    """══ الدالة المركزية الوحيدة لبناء أزرار التنبيه (v11.6 → v14.9.2) ══
+    """══ الدالة المركزية الوحيدة لبناء أزرار التنبيه (v17.1 — مواصفة المالك) ══
 
-    صف واحد بالتخطيط المرجعي (لقطة المستخدم للقناة الهدف — v14.9.2):
+    صف واحد بالتخطيط المرجعي:
 
-        [ @username ] [ جروب ]
+        [ @username | الاسم | مراسلة ] [ جروب ]
 
-    * الزر الذي تنعدم بياناته يُحذف كلياً (لا أزرار معطلة ولا روابط وهمية).
-    * زر المرسل — v14.9.3 (صيغة الصورة المرجعية): مع username يُسمّى
-      «@username» ويفتح https://t.me/{u}؛ بلا username يُسمّى باسم المرسل
-      الظاهر في البطاقة (مثل «F» في اللقطة) بنفس وسيلة الوصول (contact_url
-      ← tg://user?id)؛ بلا اسم إطلاقاً يبقى «مراسلة». القنوات/المحذوفون
-      بلا زر مختلق (spec #18).
-    * زر القروب — v16.5.0 (شكوى المالك: «الزر لا يوصلني إلى الرسالة داخل
-      القروب»): رابط الرسالة الحقيقي أولاً — t.me/{u}/{id} أو
-      t.me/c/{inner}/{id}[/{topic}] — يفتح المجموعة **ويقفز إلى الرسالة
-      نفسها** (نفس وجهة سطر «رابط الرساله :» في البطاقة). بلا رابط رسالة
-      → جذر المجموعة (دعوة متاحة ثم t.me/{u} ثم t.me/c/{inner}) كما في
-      v14.9.2؛ وبلا أي رابط يُحذف كلياً — لا روابط وهمية.
-    * include_user_button=False بعد رفض tg://user (خصوصية) — يُسقط زر
-      المرسل فقط ويبقى زر القروب.
+    * زر المرسل — الخطوة 2 (المواصفة v17.1): الرابط من contact_candidates
+      حصراً (message_context — المصدر الوحيد)، وأول مرشّح يُستخدم:
+        1. username نشط صالح → https://t.me/{u} (تسمية «@username»)
+        2. sender_id>0 → tg://user?id={sid} (تسمية الاسم/«مراسلة») — يُسلّم
+           عبر مسار MTProto-first القائم؛ Bot API وحده قد يرفضه
+           BUTTON_USER_* فيتقدّم سلّم الإرسال للمرشّح التالي
+        3. sender_id>0 → tg://openmessage?user_id={sid}
+        4. محذوف/مخفي/بلا معرّف → لا مرشّح — ويظهر **زر callback الاحتياطي
+           «مراسلة»** (خطوة 4) إن وُجد معرّف مستخدم: عند الضغط يرد البوت
+           بالمتاح (يوزرنيم، ID، رابط الرسالة).
+      force_contact_callback=True بعد نُفد مرشّحات المراسلة كلها عند رفض
+      BUTTON_USER_* — يُحذف زر المراسلة (URL) فقط ويحلّ مكانه زر callback
+      الاحتياطي (مواصفة المالك: يتقدّم السلّم ثم يحذف زر المراسلة فقط ثم
+      callback) — بقية الأزرار تبقى.
+    * group_url_fallback: محجوز لسلّم إرسال AlertBot عند BUTTON_URL_INVALID
+      (الخطوة 4) — ليس وجهة زر هنا أبداً؛ الزر يُبنى من msg_link حصراً.
+    * زر القروب — الخطوة 3 (المواصفة v17.1): رابط الرسالة الحقيقي حصراً —
+      t.me/{u}/{id} أو t.me/c/{inner}/{id}[/{topic}] — يفتح المجموعة
+      **ويقفز إلى الرسالة نفسها** (نفس وجهة سطر «رابط الرساله» في
+      البطاقة — الرابط في الزر = الرابط في النص).
+      v17.1 (تحديث المالك): غياب msg_id صالح → الزر يرجع لجذر القروب
+      (group_link — دعوة/username/t.me/c/{inner}) بدل الحذف، ويُسجّل
+      group_link=root؛ ويُحذف الزر فقط إن لم يوجد أي رابط إطلاقاً.
+    * include_user_button=False بعد رفض مرشّحات المراسلة كلها بدون callback
+      — يُسقط زر المرسل فقط ويبقى زر القروب.
     * copy_text: معامل محفوظ للتوافق الخلفي (v10.9.1) — مُتجاهَل منذ v11.1.
-    * v16.3.0: كل رابط يُتحقق من شكله قبل قرار الزر (is_safe_button_url) —
-      الرابط المشوّه = غير موجود، والزر المكرر (نص، رابط) يُزال؛ لا يصل
-      السلك رابط ميت يرفضه Bot API مع الحمولة كلها.
+    * كل رابط يُتحقق من شكله قبل قرار الزر (is_safe_button_url) — الرابط
+      المشوّه = غير موجود، والزر المكرر (نص، رابط) يُزال.
     * كل تنبيه جديد مستقبلاً يستخدم هذه الدالة تلقائياً — لا تُبنى أزرار
       يدوياً في أي مسار آخر.
     """
     row: List[Dict[str, Any]] = []
-    username = _clean_username(sender_username)
-    # ══ v16.3.0: التحقق من صحة الروابط قبل إرسال التنبيه (نقطة القرار) ══
-    # username/رابط لا يطابق شكل تيليجرام = غير موجود — لا رابط ميت يصل
-    # السلك ولا زر يُرفض مع الحمولة كلها؛ المسار يسقط بصدق للبديل التالي.
-    if username and not is_safe_button_url(f"{_TG_URL}{username}"):
+    username = _mc_clean_username(sender_username)
+    # ══ المواصفة الخطوة 2: اليوزرنيم يُقبَل فقط بشكله الصالح ══
+    if username and not _mc_is_active_username(username):
         username = ""
     try:
         sid = int(sender_id or 0)
     except Exception:
         sid = 0
 
-    # 1) زر المرسل — v14.9.3: التسمية المرجعية للصورة:
-    #    مع username → «@username»؛ بلا username → اسم المرسل الظاهر؛
-    #    بلا اسم إطلاقاً → «مراسلة» بوسيلة الوصول البديلة — لا اختلاق روابط.
+    # ══ 1) زر المرسل — مرشّحو contact_candidates (المصدر الوحيد) ══
     if include_user_button:
+        cands: List[str] = []
+        if contact_candidates is not None:
+            cands = [str(c or "").strip() for c in contact_candidates
+                     if str(c or "").strip()]
+        else:
+            # مسار مستدعي مباشر (لوحة/اختبار): الاشتقاق من المصدر الوحيد
+            cands = _mc_contact_candidates(
+                sid, [username] if username else [], False,
+                sender_type=str(sender_type or ""))
+        idx = contact_candidate_index if contact_candidate_index > 0 else 0
         url: Optional[str] = None
-        if username:
-            url = f"{_TG_URL}{username}"
-        elif contact_url and is_safe_button_url(contact_url):
-            url = str(contact_url).strip()
-        elif sid and str(sender_type or "").strip().lower() not in _NO_USER_BUTTON_TYPES:
-            # أفضل رابط مباشر ممكن لمن لا يملك username
-            url = f"tg://user?id={sid}"
+        if idx < len(cands):
+            cand = cands[idx]
+            if is_safe_button_url(cand):
+                url = cand
         if url:
-            if username:
+            # التسمية: المرشّح username → «@username»؛ غير ذلك اسم المرسل
+            # الظاهر أو «مراسلة» (بلا اسم إطلاقاً).
+            if username and url == f"{_TG_URL}{username}":
                 _label = f"@{username}"
             else:
                 _label = str(sender_name or "").strip() or BTN_CONTACT
             row.append({"text": _label[:64], "url": url})
+        elif (
+            (force_contact_callback or not cands)
+            and sid > 0
+            and str(sender_type or "").strip().lower() != "channel"
+        ):
+            # ══ زر callback الاحتياطي «مراسلة» — غياب أي رابط (خطوة 4) ══
+            # حساب محذوف/بلا مرشّح معرّف مستخدم: الرد عند الضغط يعرض المتاح
+            # (يوزرنيم، ID، رابط الرسالة) — handler في alert_ui.
+            # المرسل المخفي (هوية قناة) بلا زر إطلاقاً (مواصفة 2-3: يُحذف —
+            # معرّفه ليس معرّف مستخدم قابل للمراسلة).
+            row.append({
+                "text": BTN_CONTACT,
+                "callback_data": f"{_contact_cb_prefix()}{sid}",
+            })
 
-    # 2) زر القروب — v16.5.0 (شكوى المالك: «الزر لا يوصلني إلى الرسالة
-    #    داخل القروب»): رابط الرسالة الحقيقي أولاً —
-    #    t.me/{u}/{id} | t.me/c/{inner}/{id}[/{topic}] — يفتح المجموعة
-    #    **ويقفز إلى الرسالة نفسها** (نفس وجهة سطر «رابط الرساله :»).
-    #    بلا رابط رسالة → جذر المجموعة (دعوة ← t.me/{u} ← t.me/c/{inner})
-    #    كما في v14.9.2. بلا أي رابط → لا زر (لا روابط وهمية).
+    # ══ 2) زر القروب — رابط الرسالة الحقيقي حصراً (الخطوة 3) ══
+    #    نفس الرابط المعروض في سطر «رابط الرساله :» — الرابط في الزر =
+    #    الرابط في النص.
+    #    v17.1 (تحديث المالك): غياب msg_id صالح → جذر القروب بدل الحذف
+    #    (group_link=root)؛ الحذف فقط إن لم يوجد أي رابط إطلاقاً.
     #    v16.3.0: كل رابط يُتحقق من شكله قبل قرار الزر — الرابط المشوّه
     #    = غير موجود، فلا يصل السلك رابط ميت يرفضه Bot API مع الحمولة
     #    كلها (BUTTON_URL_INVALID) أبداً.
@@ -383,21 +460,24 @@ def build_alert_buttons(
         msg_url = ""
     if msg_url and not is_safe_button_url(msg_url):
         msg_url = ""
-    group = str(group_link or "").strip()
-    if group in ("", "#"):
-        group = ""
-    if group and not is_safe_button_url(group):
-        group = ""
-    dest = msg_url or group
-    if dest:
-        row.append({"text": BTN_GROUP, "url": dest})
+    if msg_url:
+        row.append({"text": BTN_GROUP, "url": msg_url})
+    else:
+        # v17.1: جذر القروب بدل الحذف — دعوة/username/t.me/c/{inner}
+        # من message_context حصراً (group_link الوارد من build_alert_html
+        # — من عنوان القروب لا يُبنى رابط أبداً). بلا أي رابط → لا زر.
+        _root_url = str(group_link or "").strip()
+        if _root_url in ("", "#"):
+            _root_url = ""
+        if _root_url and is_safe_button_url(_root_url):
+            row.append({"text": BTN_GROUP, "url": _root_url})
 
-    # v16.3.0: منع تكرار الأزرار (نص، رابط) — أي مسار إعادة بناء/إعادة
-    # إرسال يمر من هنا فلا يتضاعف زر مهما كان مصدر التكرار.
+    # v16.3.0: منع تكرار الأزرار (نص، رابط/callback) — أي مسار إعادة بناء/
+    # إعادة إرسال يمر من هنا فلا يتضاعف زر مهما كان مصدر التكرار.
     _seen: set = set()
     deduped: List[Dict[str, Any]] = []
     for _b in row:
-        _key = (_b.get("text"), _b.get("url"))
+        _key = (_b.get("text"), _b.get("url"), _b.get("callback_data"))
         if _key in _seen:
             continue
         _seen.add(_key)
@@ -508,12 +588,12 @@ def _emit_alert_log(
             العميل الحي أولاً (زر tg://user محفوظ — بلا فشل Bot API).
       name: N1 username | N2 tg://user (Bot API anchor) | N4 openmessage
             | N5 نص عادي.
-      contact (v14.7.0 — من زر «مراسلة» المرفق فعلياً):
-            B1 t.me/{username} | B2 tg://user?id (زر مباشر متوافق مع كل
-            العملاء حين تُعرف الهوية) | B3 مخطط مباشر محدود (t.me/+phone
-            أو tg://openmessage — ديسكتوب فقط) | B4 بلا زر مراسلة —
-            المسار عبر رابط الرسالة المصدر (الاسم مُصلَّح له) | none.
-      view: V1 t.me/<u>/<id> | V2 t.me/c/... | V4 group/alert | none.
+      contact (v17.1 — من زر «مراسلة» المرفق فعلياً — مواصفة الخطوة 4):
+            username | user_id | openmessage | callback | none.
+            user_id = زر tg://user?id (سلّم MTProto-first).
+      group_link (v17.1 — من زر «جروب» المرفق فعلياً):
+            public | private | topic | root | fallback | none.
+            root = جذر القروب عند غياب msg_id صالح (تحديث المالك v17.1).
       buttons: «n/2» — الزران الهدفان (@username/مراسلة)+جروب.
     """
     try:
@@ -538,11 +618,14 @@ def _emit_alert_log(
             tier = "T1"
 
         msg_link = str(built.get("msg_link") or "").strip()
-        # ══ v14.9.3: التصنيف من زر المرسل المرفق فعلياً ══
-        # الزر الأول في الصف هو زر المرسل دائماً (يبنيه build_alert_buttons
-        # أولاً): نصه «@username» أو اسم المرسل الظاهر أو «مراسلة» — نطابق
-        # النص الثلاثي لتجنب تصنيف زر جروب/عرض عند إسقاط زر المرسل.
+        # ══ v17.0.0 (مواصفة الخطوة 4): التصنيف من الأزرار المرفقة فعلياً ══
+        # contact=username|openmessage|callback|none — من زر المرسل:
+        #   * يطابق النص الثلاثي (@… / اسم المرسل / «مراسلة») لتجنب تصنيف
+        #     زر جروب عند إسقاط زر المرسل.
+        #   * tg://user?id لا يُبنى في الأزرار بعد v17 — إن ظهر (مسار
+        #     قديم/خارجي) يُصنف ضمن عائلة openmessage المباشرة.
         _btn_url: Optional[str] = None
+        _btn_cb: Optional[str] = None
         try:
             _disp = str(built.get("display") or "").strip()
             for _row in (built.get("buttons") or []):
@@ -550,45 +633,86 @@ def _emit_alert_log(
                     _t = str((_b or {}).get("text") or "")
                     if _t == BTN_CONTACT or _t.startswith("@") or (_disp and _t == _disp):
                         _btn_url = str((_b or {}).get("url") or "").strip() or None
+                        _cb_raw = (_b or {}).get("callback_data")
+                        _btn_cb = (
+                            _cb_raw.decode("utf-8", "ignore") if isinstance(_cb_raw, bytes)
+                            else str(_cb_raw or "")
+                        ).strip() or None
                         break
-                if _btn_url:
+                if _btn_url or _btn_cb:
                     break
         except Exception:
             _btn_url = None
-        if _btn_url and _btn_url.startswith("https://t.me/") and not _btn_url.startswith("https://t.me/+"):
-            contact = "B1"
+            _btn_cb = None
+        if _btn_url and _btn_url.startswith("https://t.me/") \
+                and not _btn_url.startswith("https://t.me/+"):
+            contact = "username"
         elif _btn_url and _btn_url.startswith("tg://user?id="):
-            contact = "B2"
-        elif _btn_url:
-            # tg://openmessage أو https://t.me/+<phone> — مباشر بمخطط محدود
-            contact = "B3"
+            # v17.1: زر tg://user?id (سلّم MTProto-first) — صنف صادق خاص
+            contact = "user_id"
+        elif _btn_url and _btn_url.startswith("tg://"):
+            contact = "openmessage"
+        elif _btn_cb:
+            contact = "callback"
         elif method == "username":
-            contact = "B1"
+            contact = "username"
         elif method == "mention_button":
-            contact = "B2"
+            contact = "openmessage"
         elif msg_link and msg_link != "#":
-            contact = "B4"
+            contact = "none"
         else:
             contact = "none"
 
-        if msg_link and msg_link != "#":
-            view = "V2" if "/c/" in msg_link else "V1"
-        elif str(built.get("group_link") or "").strip() not in ("", "#", "None"):
-            view = "V4"
+        # ══ group_link=public|private|topic|fallback|none — من زر «جروب»
+        # المرفق فعلياً (رابط الرسالة نفسه المعروض في سطر النص)؛ fallback =
+        # tg://resolve/tg://privatepost بعد إعادة الإرسال بالـ fallback.
+        _group_btn_url = ""
+        try:
+            for _row in (built.get("buttons") or []):
+                for _b in (_row or []):
+                    if str((_b or {}).get("text") or "") == BTN_GROUP:
+                        _group_btn_url = str((_b or {}).get("url") or "").strip()
+                        break
+                if _group_btn_url:
+                    break
+        except Exception:
+            _group_btn_url = ""
+        if _group_btn_url.startswith(("tg://resolve?", "tg://privatepost?")):
+            group_link_state = "fallback"
+        elif _group_btn_url.startswith("https://t.me/c/"):
+            _gparts = _group_btn_url[len("https://t.me/c/"):].rstrip("/").split("/")
+            # v17.1: بلا msg_id → جذر القروب (root) — تحديث المالك
+            if len(_gparts) == 1:
+                group_link_state = "root"
+            else:
+                group_link_state = "topic" if len(_gparts) > 2 else "private"
+        elif _group_btn_url.startswith("https://t.me/"):
+            _gparts = _group_btn_url[len("https://t.me/"):].rstrip("/").split("/")
+            # v17.1: root = جذر (username وحده أو دعوة +hash/joinchat)
+            if len(_gparts) == 1 or _gparts[0].startswith("+") \
+                    or _gparts[0] == "joinchat":
+                group_link_state = "root"
+            else:
+                group_link_state = "topic" if len(_gparts) > 2 else "public"
+        elif msg_link and msg_link != "#" and _mc_parse_tme_link(msg_link):
+            group_link_state = "none"
         else:
-            view = "none"
+            group_link_state = "none"
 
         kb = ((built.get("buttons") or []) or [[]])
         buttons_count = len(kb[0]) if kb else 0
 
         # v11.5: عدادات reply_fix_* تصدر من وحدة reply_fix نفسها بعد جريها
         # (وليس من لحظة الإرسال) — هنا السطر التوضيحي فقط.
+        # v17.0.0: مفاتيح العدادات الجديدة contact_username/openmessage/
+        # callback وgroup_link_public/private/topic/fallback.
         for key in (f"tier_{tier}", f"name_{name}", f"contact_{contact}",
-                    f"view_{view}"):
+                    f"group_link_{group_link_state}"):
             if key.split("_")[-1] != "none":
                 _contact_metric(key)
         line = (
-            f"[ALERT] tier={tier} name={name} contact={contact} view={view} "
+            f"[ALERT] tier={tier} name={name} contact={contact} "
+            f"group_link={group_link_state} "
             f"buttons={buttons_count}/2 reply_fix={reply_fix}"
         )
         logger.info(line)
@@ -762,14 +886,40 @@ def build_alert_html(
     if rule_tag:
         rule_part = f"\n\n🏷 قاعدة: {InputSanitizer.escape_html(str(rule_tag))}"
 
-    # ── روابط الرسالة/القروب الحقيقية (قيم المحلّل أولاً ثم البناء) ──
-    # v14.9.3: تُحسب قبل تركيب النص — سطر «رابط الرساله» يظهر فقط برابط حقيقي.
+    # ── روابط الرسالة/القروب الحقيقية (المصدر الوحيد v17.0.0) ──
+    # الخطوة 3 (المواصفة): الرابط في الزر = الرابط في سطر «رابط الرساله»
+    # في النص حرفياً. رابط محلّل nav (مؤكد) يُقبَل بعد حقن الموضوع فيه،
+    # وإلا يُبنى من ids عبر message_context.build_group_urls — ومن عنوان
+    # القروب لا يُبنى رابط أبداً. fallback tg:// يُشتق من الرابط المعروض
+    # نفسه (سلّم إعادة الإرسال عند BUTTON_URL_INVALID — الخطوة 4).
     link = str(msg_link or "").strip()
     if link in ("", "#"):
-        link = build_message_link(data, chat_username) or ""
-    glink = str(group_link or "").strip()
-    if glink in ("", "#"):
-        glink = build_group_link(data, chat_username) or ""
+        link = ""
+    if link:
+        # مواصفة 3-3: الموضوع يُحقن في الرابط المؤكد أيضاً (General لا يُضاف)
+        link = _mc_inject_topic(link, data.get("topic_id"))
+        # رابط غير صالح الشكل (ليس رابط رسالة t.me) = لا رابط
+        if not _mc_parse_tme_link(link):
+            link = ""
+    if not link:
+        _primary, _fb = _mc_build_group_urls(
+            {"chat_username": chat_username
+             if chat_username is not None else data.get("chat_username"),
+             "topic_id": data.get("topic_id")},
+            data.get("chat_id"),
+            {"message_id": data.get("message_id")},
+        )
+        link = _primary or ""
+    fb_link = _mc_fallback_for_link(link) if link else None
+    # جذر القروب — v17.1 (تحديث المالك): وجهة زر «جروب» عند غياب msg_id
+    # صالح (group_link=root بدل الحذف)؛ يُحذف الزر فقط إن لم يوجد أي رابط.
+    glink = build_group_link(data, chat_username) or ""
+    if not glink:
+        # v17.1: جذر مُحلول من المستدعي (nav_resolver — دعوات/يوزرنيم حي)
+        # يُحترم حين يخفق البناء الداخلي — بوابة الشكل قبل أي استخدام.
+        _gl_param = str(group_link or "").strip()
+        if _gl_param and _gl_param != "#" and is_safe_button_url(_gl_param):
+            glink = _gl_param
 
     # ── قسم نص الرسالة — النص الأصلي كما ورد (الأسطر واللغة والرموز
     # والروابط)، مهرباً HTML فقط كي لا تُفسد وسوم المستخدم الشكل. الحاجز
@@ -793,15 +943,42 @@ def build_alert_html(
         )
     text = f"{header}{msg_label}{safe_text}{link_line}{rule_part}"
 
+    # ── v17.1: مرشّحو زر «مراسلة» من المصدر الوحيد (الخطوة 2) ──
+    # usernames الكاملة (الأساسي أولاً) — لا username وحده؛ ثم tg://user?id
+    # (عبر مسار MTProto-first) ثم tg://openmessage. contact_url القديم
+    # (target.selected_url) لم يعد يُمرر للزر مباشرة؛ المرساة نفسها تبقى
+    # mention في نص HTML مع fallback للنص العادي (heal بالضغط).
+    _cand_usernames: List[str] = []
+    if username:
+        _cand_usernames.append(username)
+    try:
+        for _ru in (data.get("sender_usernames") or []):
+            if isinstance(_ru, str):
+                _cn = _mc_clean_username(_ru)
+            elif isinstance(_ru, dict):
+                _cn = _mc_clean_username(_ru.get("username"))
+            else:
+                _cn = _mc_clean_username(getattr(_ru, "username", None))
+            if _cn and _cn != username and _cn not in _cand_usernames:
+                _cand_usernames.append(_cn)
+    except Exception:
+        pass
+    contact_candidates_v17 = _mc_contact_candidates(
+        sender_id, _cand_usernames,
+        bool(data.get("sender_is_deleted")),
+        sender_type=str(target.sender_type or data.get("sender_type") or ""),
+    )
+
     button_kwargs: Dict[str, Any] = {
         "sender_id": sender_id,
         "sender_username": username or None,
         "sender_name": display,
         "msg_link": link or None,
+        # للتوافق/اللوج فقط — ليس وجهة زر «جروب» بعد v17 (الخطوة 3.4).
         "group_link": glink or None,
-        # v11.2 (spec #16): الاسم والزر من نفس ContactTarget — selected_url
-        # هو الحكم الوحيد؛ sender_type يمنع اختلاق زر tg://user للقنوات.
-        "contact_url": target.selected_url,
+        # v17.0.0: سلّم مرشحي المراسلة + fallback رابط الرسالة (الخطوة 4).
+        "contact_candidates": contact_candidates_v17,
+        "group_url_fallback": fb_link,
         "sender_type": target.sender_type,
     }
     buttons = build_alert_buttons(**button_kwargs)
@@ -1151,20 +1328,43 @@ class AlertBot:
         built: Dict[str, Any],
         include_user_button: bool = True,
         sanitize_tg: bool = False,
+        contact_candidate_index: int = 0,
+        use_group_fallback: bool = False,
+        no_buttons: bool = False,
+        force_contact_callback: bool = False,
     ) -> Dict[str, Any]:
         """حمولة sendMessage — الدالة المركزية build_alert_buttons تبني
-        صف الأزرار الموحد [ @username ][ جروب ] (v14.9.2).
+        صف الأزرار الموحد [ @username|مراسلة ][ جروب ] (v14.9.2).
         الزر بلا بيانات لا يُعرض إطلاقاً؛ include_user_button=False بعد
-        رفض tg://user (يسقط زر المرسل فقط)؛ sanitize_tg=True بعد رفض
-        عام للوحة (يحذف أزرار tg:// ويبقي t.me الصالحة عالمياً)."""
+        رفض مرشّحات المراسلة كلها (يسقط زر المرسل فقط)؛ sanitize_tg=True
+        بعد رفض عام للوحة (يحذف أزرار tg:// ويبقي t.me الصالحة عالمياً).
+        v17.0.0 (مواصفة الخطوة 4): contact_candidate_index>0 يستخدم المرشّح
+        التالي من contact_candidates؛ use_group_fallback=True يستبدل رابط
+        الرسالة بالـ tg:// fallback (tg://resolve/tg://privatepost)؛
+        no_buttons=True يبني نسخة نصية بلا لوحة (آخر مقعد — الأزرار المعطوبة
+        تُحذف والتنبيه يصل نصاً بروابطه القابلة للنقر)؛
+        v17.1: force_contact_callback=True بعد نُفد مرشّحات المراسلة عند
+        BUTTON_USER_* — زر callback الاحتياطي «مراسلة» يحلّ محلّ زر URL."""
         kwargs = dict(built.get("button_kwargs") or {})
-        kb = build_alert_buttons(include_user_button=include_user_button, **kwargs)
+        _fb = kwargs.pop("group_url_fallback", None)
+        if use_group_fallback and _fb:
+            kwargs["msg_link"] = _fb
+        idx = int(contact_candidate_index or 0)
+        if idx > 0:
+            kwargs["contact_candidate_index"] = idx
+            # التسمية الصادقة للمرشّح المتقدم — @username كان مرشّح مرفوض
+            kwargs["sender_username"] = None
+        kb = build_alert_buttons(
+            include_user_button=include_user_button,
+            force_contact_callback=force_contact_callback, **kwargs)
         if sanitize_tg:
             kb = [
                 [b for b in row if not str(b.get("url") or "").startswith("tg://")]
                 for row in kb
             ]
             kb = [row for row in kb if row]
+        if no_buttons:
+            kb = []
         # ══ v16.3.0: بوابة السلك — آخر حاجز قبل Bot API ══
         # زر برابط لا يطابق شكل تيليجرام (فراغ/مخطط/بنية مكسورة) يُحذف بصدق
         # هنا بدل رفض الحمولة كلها (BUTTON_URL_INVALID → إعادة إرسال)،
@@ -1264,6 +1464,12 @@ class AlertBot:
         base_method = built["contact_method"]
         sender_dropped = False
         buttons_dropped = False
+        # v17.0.0 (مواصفة الخطوة 4): حالة سلّم إعادة الإرسال —
+        # _contact_idx: المرشّح الحالي من contact_candidates (المرشّح
+        # التالي عند رفض الزر)؛ _url_fallback_used: هل جُرّب tg://
+        # fallback لرابط الرسالة عند BUTTON_URL_INVALID.
+        _contact_idx = 0
+        _url_fallback_used = False
 
         # ══ v16.4.0: ضمان الزرين «مراسلة» + «قروب» على كل تنبيه ══
         # مرسل بلا username → زر المرسل tg://user?id → Bot API يرفض الحمولة
@@ -1349,10 +1555,18 @@ class AlertBot:
                 _hardened = harden_sender_anchor(built["text"], _psid, _ph_url)
                 if _hardened != built["text"]:
                     built["text"] = _hardened
-            payload = self._build_payload(built, include_user_button=False)
+            # v17.1: الذاكرة السلبية = كل مرشّحات URL المراسلة رُفضت لهذا
+            # المرسل → نبدأ مباشرة بزر callback الاحتياطي (لا إرسال مهدور
+            # ولا حذف كامل لخيار التواصل). الفهرس بعد آخر مرشّح كي لا يُختار
+            # URL مرفوض — (مسار MTProto-first سبق وحاول زر tg://user?id).
+            payload = self._build_payload(
+                built, include_user_button=True,
+                contact_candidate_index=len(
+                    list(((built.get("button_kwargs") or {}).get("contact_candidates")) or [])),
+                force_contact_callback=True)
             logger.info(
                 "[SENDER] tg_user_blocked=PREHEAL start=source_link "
-                "contact_button=omitted (memory ttl=6h)"
+                "contact_button=callback (memory ttl=6h)"
             )
         else:
             payload = self._build_payload(built, include_user_button=True)
@@ -1464,15 +1678,33 @@ class AlertBot:
                 self.last_error = f"rate_limited_after_{self.max_retries}_attempts"
                 return False, "", self.last_error
 
-            # ── زر tg://user المرفوض (خصوصية/صلاحية) → إعادة بدون زر
-            # «مراسلة» فقط — بقية الأزرار (عرض/نسخ/القروب)
-            # تبقى. الخطآن يخصان زر tg://user حصراً — زر t.me لا يسببهما
-            # فيُسلَّم فشله لمسار الـfallback مباشرة.
+            # ── v17.0.0 (مواصفة الخطوة 4): زر المراسلة مرفوض
+            # (BUTTON_USER_INVALID / BUTTON_USER_PRIVACY_RESTRICTED) →
+            # إعادة فورية بالمرشّح التالي من contact_candidates؛ إن نُفدت
+            # المرشّحات يُحذف زر «مراسلة» فقط — بقية الأزرار تبقى ورابط
+            # الاسم يبقى في النص، ولا استثناء يوقف التنبيه.
+            # (الخطآن يخصان زر المراسلة تعريفياً — v17 يرقّي المرشّح التالي
+            #  حتى لو كان اللوحة الحالية ت.me — سلّم contact_candidates موحّد)
             if (
                 not sender_dropped
-                and _has_tg_user_button(built)
                 and any(b in desc.upper() for b in BUTTON_USER_ERRORS)
             ):
+                _cands = list(((built.get("button_kwargs") or {}).get("contact_candidates")) or [])
+                _next_idx = int(_contact_idx) + 1
+                if _next_idx < len(_cands):
+                    # المرشّح التالي (سلّم contact_candidates — المصدر الوحيد)
+                    _contact_idx = _next_idx
+                    payload = self._build_payload(
+                        built, include_user_button=True,
+                        contact_candidate_index=_contact_idx,
+                    )
+                    _sync_built_buttons(built, payload)
+                    logger.warning(
+                        f"⚠️ AlertBot sender button rejected ({desc[:80]}) — "
+                        f"إعادة الإرسال بالمرشّح التالي "
+                        f"({_next_idx + 1}/{len(_cands)} من contact_candidates)"
+                    )
+                    continue
                 sender_dropped = True
                 # v11.7.1 (إصلاح 3): علّم الذاكرة السلبية — التنبيه التالي
                 # لنفس المرسل يبدأ من رابط الرسالة المصدر (pre-heal).
@@ -1485,20 +1717,63 @@ class AlertBot:
                         "[SENDER] tg_user_blocked=MARKED ttl=6h "
                         "(future alerts start from source message link)"
                     )
-                payload = self._build_payload(built, include_user_button=False)
+                # v17.1 (تحديث المالك): نُفدت المرشّحات → يُحذف زر
+                # المراسلة (URL) فقط ويحلّ مكانه زر callback الاحتياطي
+                # «مراسلة» — خيار التواصل يبقى على كل تنبيه لا يُحذف كلياً.
+                payload = self._build_payload(
+                    built, include_user_button=True,
+                    contact_candidate_index=len(_cands),  # بعد آخر مرشّح
+                    force_contact_callback=True,
+                )
                 _sync_built_buttons(built, payload)
                 logger.warning(
                     f"⚠️ AlertBot sender button rejected ({desc[:80]}) — إعادة "
-                    "الإرسال بدون زر «مراسلة» (رابط الاسم يبقى في النص وتبقى "
-                    "بقية الأزرار)"
+                    "الإرسال بزر callback الاحتياطي «مراسلة» (نُفدت مرشّحات "
+                    "URL — رابط الاسم يبقى في النص وتبقى بقية الأزرار)"
                 )
                 continue
 
-            # ── v11.6: خطأ زر عام (URL/نوع/markup) — لا نسخة نصية بلا
+            # ── v17.0.0 (مواصفة الخطوة 4): BUTTON_URL_INVALID → إعادة
+            # فورية بالـ fallback (tg://resolve/tg://privatepost لزر «جروب»
+            # والمرشّح التالي لزر «مراسلة»)؛ إن فشل: إرسال التنبيه بدون
+            # الأزرار المعطوبة — لا استثناء يوقف التنبيه والنص يبقى
+            # بروابطه القابلة للنقر.
+            if not buttons_dropped and (URL_INVALID_ERROR in desc.upper()):
+                if not _url_fallback_used:
+                    _url_fallback_used = True
+                    _cands = list(((built.get("button_kwargs") or {}).get("contact_candidates")) or [])
+                    if (int(_contact_idx) + 1) < len(_cands):
+                        _contact_idx = int(_contact_idx) + 1
+                    payload = self._build_payload(
+                        built,
+                        include_user_button=not sender_dropped,
+                        contact_candidate_index=_contact_idx,
+                        use_group_fallback=True,
+                    )
+                    _sync_built_buttons(built, payload)
+                    logger.warning(
+                        f"⚠️ AlertBot BUTTON_URL_INVALID ({desc[:80]}) — إعادة "
+                        "الإرسال فوراً بالـ fallback (tg://resolve/privatepost "
+                        "للجروب والمرشّح التالي للمراسلة)"
+                    )
+                    continue
+                # الـ fallback رُفض أيضاً → الأزرار المعطوبة تُحذف والتنبيه يصل
+                buttons_dropped = True
+                payload = self._build_payload(built, no_buttons=True)
+                _sync_built_buttons(built, payload)
+                logger.warning(
+                    f"⚠️ AlertBot BUTTON_URL_INVALID بعد الـ fallback "
+                    f"({desc[:80]}) — إرسال التنبيه بدون الأزرار المعطوبة "
+                    "(النص يبقى بروابطه القابلة للنقر)"
+                )
+                continue
+
+            # ── v11.6: خطأ زر عام (نوع/markup) — لا نسخة نصية بلا
             # أزرار كنتيجة نجاح (مواصفة §5.7). أولاً: إعادة بلوحة t.me فقط
             # (أزرار tg:// هي المشتبه الأرجح). إن رُفضت هي الأخرى: فشل
             # مؤكد → سلّم الإرسال الاحتياطي (AlertBotClient MTProto
             # بالأزرار ثم حسابات المستخدمين) — التنبيه لا يضيع.
+            # (BUTTON_URL_INVALID صار له سلّم خاص أعلاه — v17.0.0)
             if not buttons_dropped and any(b in desc.upper() for b in GENERIC_BUTTON_ERRORS):
                 _kb_now = built.get("buttons") or []
                 _has_tg = any(

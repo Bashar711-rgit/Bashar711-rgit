@@ -210,6 +210,11 @@ from sender_resolver import (
 )
 from nav_resolver import nav_resolver as _nav_resolver
 from nav_resolver import is_valid_username as _nav_valid_username
+# v17.0.0: المصدر الوحيد لروابط تيليجرام — build_telegram_links غلاف فقط
+from message_context import (  # noqa: E402
+    build_group_root_url as _mc_build_group_root_url,
+    build_group_urls as _mc_build_group_urls,
+)
 from nav_resolver import private_supergroup_inner_id as _nav_inner_id
 from nav_resolver import harden_sender_anchor as _nav_harden_anchor
 from alert_bot import build_alert_html as _build_alert_v108
@@ -433,22 +438,17 @@ async def resolve_chat_entity(client: TelegramClient, data: Dict[str, Any]) -> A
 
 
 def build_telegram_links(chat_id: int, message_id: int, username: str = None) -> Dict[str, str]:
+    """v17.0.0: غلاف على message_context (المصدر الوحيد لروابط تيليجرام) —
+    message = رابط الرسالة (زر «جروب»/سطر «رابط الرساله»)، group = جذر
+    القروب (للسجلات). بلا يوزرنيم نشط ولا -100 → "#" حرفياً (لا روابط ميتة)."""
     links = {"group": "#", "message": "#"}
-    clean_uname = None
-    if username:
-        try:
-            if _nav_valid_username(username):
-                clean_uname = str(username).lstrip('@')
-        except Exception:
-            clean_uname = str(username).lstrip('@')
-    if clean_uname:
-        links["group"] = f"https://t.me/{clean_uname}"
-        links["message"] = f"https://t.me/{clean_uname}/{message_id}"
-        return links
-    if str(chat_id).startswith("-100"):
-        inner = str(chat_id)[4:]
-        links["group"] = f"https://t.me/c/{inner}"
-        links["message"] = f"https://t.me/c/{inner}/{message_id}"
+    primary, _fb = _mc_build_group_urls(
+        {"chat_username": username}, chat_id, {"message_id": message_id})
+    root = _mc_build_group_root_url({"chat_username": username}, chat_id)
+    if primary:
+        links["message"] = primary
+    if root:
+        links["group"] = root
     return links
 
 

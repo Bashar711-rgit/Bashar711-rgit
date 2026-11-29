@@ -80,6 +80,43 @@ _TG_USERNAME_SHAPE_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _TG_INVITE_HASH_RE = re.compile(r"^[A-Za-z0-9_-]{10,256}$")
 _TG_URL_PREFIXES = ("https://t.me/", "http://t.me/")
 _TG_USER_SCHEMES = ("tg://user?id=", "tg://openmessage?user_id=")
+# ══ v17.0.0: مخططات fallback لزر «جروب»/رابط الرسالة (مواصفة الخطوة 3) ══
+# tg://resolve?domain={u}&post={n}[&topic={n}] — رابط رسالة قروب عام
+# tg://privatepost?channel={n}&post={n}[&topic={n}] — رابط رسالة قروب خاص
+_TG_RESOLVE_PREFIX = "tg://resolve?"
+_TG_PRIVATEPOST_PREFIX = "tg://privatepost?"
+_TG_RESOLVE_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+_TG_QUERY_PART_RE = re.compile(r"^[A-Za-z0-9_]{1,64}=[A-Za-z0-9_]{1,128}$")
+
+
+def _validate_tg_query(url: str, prefix: str, required: Tuple[str, ...],
+                       optional: Tuple[str, ...] = ()) -> bool:
+    """فحص شكل صارم لاستعلام tg:// (بلا مكتبة urlparse — أرقام/يوزرنيم حصراً).
+    يرفض الفراغ/حرف التحكم/المعامل المجهول/القيمة غير الرقمية حيث يلزم."""
+    try:
+        rest = url[len(prefix):]
+        if not rest or any(ord(ch) < 0x20 or ch == " " or ch == "\x7f" for ch in rest):
+            return False
+        seen: Dict[str, str] = {}
+        for part in rest.split("&"):
+            if not _TG_QUERY_PART_RE.match(part):
+                return False
+            k, _, v = part.partition("=")
+            if k in seen:
+                return False  # تكرار معامل = شكل مكسور
+            seen[k] = v
+        for k in required:
+            v = seen.get(k, "")
+            if k == "domain":
+                if not _TG_RESOLVE_USERNAME_RE.match(v):
+                    return False
+            else:
+                if not v.isdigit() or int(v) <= 0:
+                    return False
+        allowed = set(required) | set(optional)
+        return all(k in allowed for k in seen)
+    except Exception:
+        return False
 
 
 def utf16_len(text: str) -> int:
@@ -160,7 +197,11 @@ def is_safe_button_url(url: Any) -> bool:
       http(s):// آخر                                  — رابط خارجي صالح المخطط
       tg://user?id={digits} | tg://openmessage?user_id={digits} — مراسلة
     يرفض: فراغ/حرف تحكم داخل الرابط، مخطط آخر، شكل t.me مشوه، tg:// آخر،
-    طول > 512. أي استثناء في الفحص → False (الحذف الصادق أأمن)."""
+    طول > 512. أي استثناء في الفحص → False (الحذف الصادق أأمن).
+
+    v17.0.0: مخططا fallback لروابط الرسالة مقبولان بشكل صارم (مواصفة
+    الخطوة 3) — tg://resolve?domain={u}&post={n}[&topic={n}] و
+    tg://privatepost?channel={n}&post={n}[&topic={n}]."""
     try:
         u = str(url or "").strip()
         if not u or len(u) > 512:
@@ -173,6 +214,14 @@ def is_safe_button_url(url: Any) -> bool:
                 if u.startswith(prefix):
                     tail = u[len(prefix):]
                     return tail.isdigit() and int(tail) > 0
+            if u.startswith(_TG_RESOLVE_PREFIX):
+                return _validate_tg_query(u, _TG_RESOLVE_PREFIX,
+                                          required=("domain", "post"),
+                                          optional=("topic",))
+            if u.startswith(_TG_PRIVATEPOST_PREFIX):
+                return _validate_tg_query(u, _TG_PRIVATEPOST_PREFIX,
+                                          required=("channel", "post"),
+                                          optional=("topic",))
             return False
         if u.startswith(("http://", "https://")):
             for prefix in _TG_URL_PREFIXES:
@@ -203,9 +252,11 @@ def is_safe_button_url(url: Any) -> bool:
 def sanitize_alert_buttons(buttons: Any) -> Tuple[Optional[List[List[Dict[str, Any]]]], int]:
     """══ بوابة السلك v16.3.0 — اللوحة النهائية قبل الإرسال ══
 
-    لكل زر: نص غير فارغ + رابط يمر is_safe_button_url + سقف النص 64 +
-    منع التكرار (نص، رابط) — التكرار ينتج من مسارات إعادة بناء/إعادة
-    إرسال البطاقة فيُزال هنا (شرط المواصفة الصريح).
+    لكل زر: نص غير فارغ + (رابط يمر is_safe_button_url أو callback_data
+    نصية ≤64 بايت) + سقف النص 64 + منع التكرار — التكرار ينتج من مسارات
+    إعادة بناء/إعادة إرسال البطاقة فيُزال هنا (شرط المواصفة الصريح).
+    v17.0.0: أزرار callback_data تمر كاملة (زر «مراسلة» الاحتياطي —
+    مواصفة الخطوة 4: لا رابط له لكنه يرد بمعلومات المرسل عند الضغط).
     يعيد (اللوحة النظيفة، عدد المحذوف). buttons=None → (None, 0).
     الزر المحذوف لا يمنع إرسال التنبيه — الأزرار الصالحة تبقى كما هي."""
     if buttons is None:
@@ -220,15 +271,33 @@ def sanitize_alert_buttons(buttons: Any) -> Tuple[Optional[List[List[Dict[str, A
                 try:
                     txt = str(btn.get("text") or "").strip()
                     url = str(btn.get("url") or "").strip()
-                    if not txt or not is_safe_button_url(url):
+                    if not txt:
                         dropped += 1
                         continue
-                    key = (txt, url)
-                    if key in seen:
-                        dropped += 1
+                    if url:
+                        if not is_safe_button_url(url):
+                            dropped += 1
+                            continue
+                        key = (txt, url)
+                        if key in seen:
+                            dropped += 1
+                            continue
+                        seen.add(key)
+                        clean_row.append({"text": txt[:64], "url": url})
                         continue
-                    seen.add(key)
-                    clean_row.append({"text": txt[:64], "url": url})
+                    # v17.0.0: زر callback بلا رابط — callback_data نصية ≤64 بايت
+                    cb_raw = btn.get("callback_data")
+                    cb = (cb_raw.decode("utf-8", "ignore") if isinstance(cb_raw, bytes)
+                          else str(cb_raw or "")).strip()
+                    if cb and len(cb.encode("utf-8")) <= 64:
+                        key = (txt, "cb:" + cb)
+                        if key in seen:
+                            dropped += 1
+                            continue
+                        seen.add(key)
+                        clean_row.append({"text": txt[:64], "callback_data": cb})
+                        continue
+                    dropped += 1
                 except Exception:
                     dropped += 1
             if clean_row:

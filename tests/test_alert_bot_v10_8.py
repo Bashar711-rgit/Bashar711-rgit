@@ -122,6 +122,8 @@ class TestBuildAlertHtml:
         assert "— @" not in built["text"]
         # _data() لديه chat_id=-100111222333 وmessage_id=4242 → روابط خاصة صالحة
         assert built["buttons"] == [[
+            # v17.1 (تحديث المالك): مرشّح المعرّف الأول tg://user?id — يُسلّم
+            # عبر مسار MTProto-first؛ رفض Bot API يتقدّم للمرشّح التالي
             {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"},
             {"text": "جروب", "url": f"https://t.me/c/{INNER}/{MSG_ID}"},  # v16.5.0: الرسالة داخل القروب
         ]]
@@ -142,6 +144,7 @@ class TestBuildAlertHtml:
         (لا روابط وهمية) وتبقى أزرار المرسل فعّالة."""
         built = build_alert_html(_data(chat_id=-987654321))  # مجموعة عادية
         row = _row_of(built)
+        # v17.1: زر المعرّف الأول tg://user?id (مسار MTProto-first)
         assert {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"} in row
         assert all(b["text"] not in ("عرض الرسالة", "القروب", "جروب") for b in row)
         assert built["msg_link"] is None
@@ -150,15 +153,24 @@ class TestBuildAlertHtml:
         assert "\nنص الرساله :\n" in built["text"]
         assert "<blockquote>" not in built["text"]
 
-    def test_view_button_falls_back_to_group_link(self):
-        """بلا رابط رسالة ومع رابط قروب متاح → زر «جروب» يفتح المجموعة
-        (fallback جذر القروب — v16.5.0 يفضّل رابط الرسالة أولاً)."""
+    def test_view_button_falls_back_to_group_root(self):
+        """v17.1 (تحديث المالك): غياب msg_id → زر «جروب» يرجع لجذر القروب
+        بدل الحذف (group_link=root)، ويُحذف فقط إن لم يوجد أي رابط إطلاقاً."""
         built = build_alert_html(
             _data(message_id=None, chat_id=-987654321),
             msg_link=None, group_link="https://t.me/g_only",
         )
         row = _row_of(built)
         assert {"text": "جروب", "url": "https://t.me/g_only"} in row
+
+    def test_view_button_deleted_only_without_any_link(self):
+        """لا رابط رسالة ولا جذر إطلاقاً (قروب قديم بلا يوزرنيم) → لا زر جروب."""
+        built = build_alert_html(
+            _data(message_id=None, chat_id=-987654321),
+            msg_link=None, group_link=None,
+        )
+        row = _row_of(built)
+        assert all(b["text"] != "جروب" for b in row)
 
     def test_full_text_no_400_truncate(self):
         """v10.9→v14.9.3: النص الأصلي كاملاً بعد «نص الرساله :» — لا truncate(400)."""
@@ -184,6 +196,7 @@ class TestBuildAlertHtml:
         built = build_alert_html(_data(sender_first_name="<سك>rip", sender_last_name=None))
         assert '<a href="tg://user?id=6079171409">&lt;سك&gt;rip</a>' in built["text"]
         # v14.9.3: زر المرسل يأخذ اسم الظاهر نفسه (مهرباً في HTML فقط)
+        # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
         assert {"text": "<سك>rip", "url": f"tg://user?id={SENDER_ID}"} in _row_of(built)
 
     def test_sender_usernames_fallback(self):
@@ -222,17 +235,19 @@ class TestBuildAlertButtons:
     def test_full_row_order_v13(self):
         """التخطيط المرجعي: [ @u7 ] [ جروب ] — جروب يقود رابط الرسالة (v16.5.0)."""
         from alert_bot import build_alert_buttons
+        # v17.0.0: اليوزرنيم بشكله الصالح حصراً (5-32 — regex المواصفة)
         kb = build_alert_buttons(
-            sender_id=777, sender_username="u7",
+            sender_id=777, sender_username="user_77",
             msg_link="https://t.me/g/9", group_link="https://t.me/g",
         )
         assert kb == [[
-            {"text": "@u7", "url": "https://t.me/u7"},
+            {"text": "@user_77", "url": "https://t.me/user_77"},
             {"text": "جروب", "url": "https://t.me/g/9"},
         ]]
 
     def test_contact_only_without_username(self):
-        """v11.1: بلا username وبدون رابط → زر مراسلة فقط (النسخ بالضغط على النص)."""
+        """v11.1: بلا username وبدون رابط → زر مراسلة فقط (النسخ بالضغط على النص).
+        v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)."""
         from alert_bot import build_alert_buttons
         kb = build_alert_buttons(sender_id=555)
         assert kb == [[
@@ -344,50 +359,86 @@ class TestAlertBotSend:
         assert len(bot.calls) == 3
 
     @pytest.mark.asyncio
-    async def test_acceptance_5_button_user_invalid_resends_without_sender_button(self):
-        """خصوصية المرسل تمنع زر tg://user → يُعاد الإرسال بدون زر المرسل
-        فقط (رابط الاسم يبقى في النص وتبقى بقية الأزرار) ولا تضيع الرسالة."""
+    async def test_acceptance_5_button_user_invalid_advances_to_next_candidate(self):
+        """v17.1: خصوصية المرسل تمنع زر tg://user?id → يتقدّم السلّم فوراً
+        للمرشّح التالي (tg://openmessage) ولا تضيع الرسالة."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (200, {"ok": True}),
         ])
         ok, method, reason = await bot.send(
-            _data(chat_username="g1"),
-            msg_link="https://t.me/g1/9",
-            group_link="https://t.me/g1",
+            _data(chat_username="g1group"),
+            msg_link="https://t.me/g1group/9",
+            group_link="https://t.me/g1group",
         )
-        assert ok is True and method == "text_only"
+        assert ok is True and method == "mention_button"
         assert len(bot.calls) == 2
         first_kb = _buttons_of(bot.calls[0]["payload"])
         assert first_kb == [
-            {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"},  # v14.9.3
-            {"text": "جروب", "url": "https://t.me/g1/9"},  # v16.5.0: الرسالة داخل القروب
+            # v17.1: مرشّح المعرّف الأول tg://user?id (مسار MTProto-first)
+            {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"},
+            {"text": "جروب", "url": "https://t.me/g1group/9"},  # v16.5.0: الرسالة داخل القروب
         ]
         second_kb = _buttons_of(bot.calls[1]["payload"])
         assert second_kb == [
-            {"text": "جروب", "url": "https://t.me/g1/9"},
+            {"text": "هناء العنزي",
+             "url": f"tg://openmessage?user_id={SENDER_ID}"},  # المرشّح التالي فوراً
+            {"text": "جروب", "url": "https://t.me/g1group/9"},
         ]
         # رابط الاسم يبقى في النص حرفياً
         assert 'tg://user?id=6079171409' in bot.calls[1]["payload"]["text"]
 
     @pytest.mark.asyncio
+    async def test_all_candidates_rejected_falls_to_callback_button(self):
+        """v17.1: نُفدت مرشّحات المراسلة كلها → زر callback الاحتياطي يحلّ
+        محلّ زر URL — خيار التواصل يبقى والتنبيه يصل."""
+        bot = _FakeAlertBot([
+            (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
+            (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
+            (200, {"ok": True}),
+        ], max_retries=5)
+        ok, method, _ = await bot.send(
+            _data(chat_username="g1group"),
+            msg_link="https://t.me/g1group/9",
+            group_link="https://t.me/g1group",
+        )
+        assert ok is True and method == "text_only"
+        assert len(bot.calls) == 3
+        kb3 = _buttons_of(bot.calls[2]["payload"])
+        assert {"text": "مراسلة",
+                "callback_data": f"contactinfo_{SENDER_ID}"} in kb3
+        assert {"text": "جروب", "url": "https://t.me/g1group/9"} in kb3
+
+    @pytest.mark.asyncio
     async def test_button_user_privacy_restricted_variant(self):
+        """v17.1: BUTTON_USER_PRIVACY_RESTRICTED → المرشّح التالي
+        (tg://openmessage) — التنبيه يُسلَّم بالزرين."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_PRIVACY_RESTRICTED"}),
             (200, {"ok": True}),
         ])
         ok, method, _ = await bot.send(_data())
-        assert ok is True and method == "text_only"
+        assert ok is True and method == "mention_button"
+        kb1 = _buttons_of(bot.calls[1]["payload"])
+        assert {"text": "هناء العنزي",
+                "url": f"tg://openmessage?user_id={SENDER_ID}"} in kb1
 
     @pytest.mark.asyncio
     async def test_username_sender_never_hits_button_error_path(self):
-        """زر username (t.me) لا يُرفض أبداً كزر مستخدم — يسلم مباشرة."""
+        """v17.1 (مواصفة الخطوة 4): رفض BUTTON_USER_* → إعادة فورية
+        بالمرشّح التالي من contact_candidates (tg://user?id ثم openmessage) —
+        التنبيه يُسلَّم ولا يضيع (سلّم المرشّحات موحّد بلا شرط وجود زر tg://)."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
+            (200, {"ok": True}),
         ])
         ok, method, reason = await bot.send(_data(sender_username="user1", chat_id=-987654321))
-        # لا زر tg://user ليُسقط — الخطأ ليس زر «مراسلة» → فشل → fallback
-        assert ok is False and "BUTTON_USER_INVALID" in reason
+        # مرساة الاسم username → contact_method يبقى username؛ التصنيف الدقيق
+        # للزر المرفق فعلاً في سجل [ALERT] (contact=user_id — اللوغ v17.1)
+        assert ok is True and method == "username"
+        kb1 = bot.calls[1]["payload"]["reply_markup"]["inline_keyboard"][0]
+        # التسمية الصادقة للمرشّح المتقدم: اسم الظاهر (بلا @username مختلق)
+        assert {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"} in kb1
 
     @pytest.mark.asyncio
     async def test_other_failure_returns_reason_for_fallback(self):

@@ -384,6 +384,8 @@ class TestContactAction:
 
     @pytest.mark.asyncio
     async def test_tg_user_action_no_username(self):
+        """v17.1 (تحديث المالك): مرشّح المعرّف الأول tg://user?id — عبر مسار
+        MTProto-first (Bot API وحده قد يرفضه فيتقدّم السلّم)."""
         ctx = await acollect()
         r = build_contact_action(ctx)
         assert r["kind"] == "tg_user"
@@ -391,10 +393,12 @@ class TestContactAction:
 
     @pytest.mark.asyncio
     async def test_bot_keeps_button_policy(self):
-        """البوت يحصل على الزر مثل المستخدم — سلوك المشروع القائم محفوظ."""
+        """البوت يحصل على الزر مثل المستخدم — سلوك المشروع القائم محفوظ
+        (v17.1: مرشّح tg://user?id أولاً ثم openmessage)."""
         ctx = await acollect(sender_type="bot", sender_is_bot=True)
         r = build_contact_action(ctx)
         assert r["kind"] == "tg_user"
+        assert r["url"] == f"tg://user?id={SID}"
 
     @pytest.mark.asyncio
     async def test_channel_no_action(self):
@@ -434,23 +438,26 @@ class TestAlertShapeViaContext:
         assert [b["text"] for b in kb] == ["@Lara507", "جروب"]  # v14.9.2
 
     @pytest.mark.asyncio
-    async def test_single_button_when_one_target(self):
-        """بلا username وبلا tg:// (ذاكرة رفض) → زر «جروب» وحده (v14.9.2)."""
+    async def test_callback_and_group_when_memory_blocked(self):
+        """v17.1: بلا username + ذاكرة رفض tg://user → pre-heal يبدأ بزر
+        callback الاحتياطي «مراسلة» وزر «جروب» يبقى (لا إرسال مهدور)."""
         mark_tg_user_blocked(SID)
         bot = _FakeAlertBot([(200, {"ok": True})])
-        ok, _, _ = await bot.send(
+        ok, method, _ = await bot.send(
             _data(sender_username=None, chat_username="sultanu1999"),
             msg_link="https://t.me/sultanu1999/531011",
             group_link="https://t.me/sultanu1999",
         )
         assert ok is True
         kb = _buttons_of(bot.calls[0]["payload"])
-        assert [b["text"] for b in kb] == ["جروب"]
+        assert [b["text"] for b in kb] == ["مراسلة", "جروب"]
+        assert kb[0]["callback_data"] == f"contactinfo_{SID}"
+        assert method == "text_only"
 
     @pytest.mark.asyncio
-    async def test_text_only_when_no_targets(self):
-        """لا رابط رسالة (مجموعة عادية) ولا زر (ذاكرة رفض) → نص فقط بلا
-        reply_markup — التنبيه لا يضيع أبداً."""
+    async def test_callback_button_when_no_targets(self):
+        """v17.1: لا رابط رسالة (مجموعة عادية) + ذاكرة رفض tg://user → زر
+        callback الاحتياطي وحده — التنبيه لا يضيع وخيار التواصل باقٍ."""
         mark_tg_user_blocked(SID)
         bot = _FakeAlertBot([(200, {"ok": True})])
         ok, method, _ = await bot.send(
@@ -459,7 +466,9 @@ class TestAlertShapeViaContext:
         )
         assert ok is True
         assert method == "text_only"
-        assert "reply_markup" not in bot.calls[0]["payload"]
+        kb = _buttons_of(bot.calls[0]["payload"])
+        assert [b["text"] for b in kb] == ["مراسلة"]
+        assert kb[0]["callback_data"] == f"contactinfo_{SID}"
 
     @pytest.mark.asyncio
     async def test_channel_no_invalid_button(self):

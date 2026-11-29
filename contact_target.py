@@ -165,6 +165,10 @@ _METRIC_KEYS = (
     "tier_T1", "tier_T2", "tier_T3", "tier_T4", "tier_T5",
     "contact_B1", "contact_B2", "contact_B3", "contact_B4", "contact_B5",
     "view_V1", "view_V2", "view_V3", "view_V4",
+    # ══ v17.0.0: تصنيف اللوج الجديد (مواصفة الخطوة 4) ══
+    "contact_username", "contact_openmessage", "contact_callback",
+    "group_link_public", "group_link_private", "group_link_topic",
+    "group_link_fallback",
     "reply_fix_success", "reply_fix_failure", "reply_fix_skipped",
     "user_buttons_dropped",
     # ══ v15.0: استباقية أزرار التنبيهات ══
