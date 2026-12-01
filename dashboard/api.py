@@ -1261,6 +1261,27 @@ class DashboardAPI:
             }
         except Exception:
             pass
+        # v17.5 (الحزمة و): لافتة الأزمات — نسبة FULL في آخر 15 دقيقة
+        # (بعد 20 تنبيهاً على الأقل) أو فقدان عضوية البوت — مواصفة §8.
+        try:
+            ab = getattr(self.bot, "alert_bot", None)
+            membership_lost = bool(
+                ab is not None and getattr(ab, "membership_ok", None) is False)
+            rows = await self.db._fetchall(
+                "SELECT delivery_state, COUNT(*) AS c FROM alerts "
+                "WHERE timestamp >= ? AND delivery_state IS NOT NULL "
+                "GROUP BY delivery_state", (now - 900,))
+            dd = {str(r["delivery_state"]): int(r["c"]) for r in rows}
+            full15 = int(dd.get("DELIVERED_FULL", 0))
+            total15 = int(sum(dd.values()))
+            reasons: List[str] = []
+            if total15 >= 20 and (full15 / total15) < 0.95:
+                reasons.append("full_rate_15m<95%")
+            if membership_lost:
+                reasons.append("membership_lost")
+            out["banner"] = {"show": bool(reasons), "reasons": reasons}
+        except Exception:
+            pass
         return out
 
     async def alert_test(self) -> Dict[str, Any]:

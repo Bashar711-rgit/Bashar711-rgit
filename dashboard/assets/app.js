@@ -733,7 +733,8 @@ async function loadAlertsStats() {
     `<span class="chip">بزر مرسل: <b>${fmtNum(bt.with_user_button || 0)}</b></span>` +
     (d.delivery ? `<span class="chip">سُلّمت كاملة: <b>${fmtNum((d.delivery.by_state || {}).DELIVERED_FULL || 0)}</b></span>` +
     `<span class="chip">فشل نهائي: <b>${fmtNum((d.delivery.by_state || {}).FAILED_FINAL || 0)}</b></span>` +
-    `<span class="chip">أزرار مسلّمة: <b>${fmtNum(d.delivery.buttons_delivered_total || 0)}</b></span>` : "");
+    `<span class="chip">أزرار مسلّمة: <b>${fmtNum(d.delivery.buttons_delivered_total || 0)}</b></span>` : "") +
+    (d.banner && d.banner.show ? `<span class="chip" style="border-color:#ff7b7b;color:#ffb4b4">⚠️ ${esc(d.banner.reasons.join(" · "))}</span>` : "");
 }
 
 $("alPrev").addEventListener("click", () => { if (alPage > 1) { alPage--; loadAlerts().catch(() => {}); } });

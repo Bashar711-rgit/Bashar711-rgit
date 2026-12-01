@@ -1263,6 +1263,105 @@ class EnhancedTelegramBot:
     #      الكاملة (حداثة ≤10s مقبولة لتشخيصات، وفشل الحلقة لا يُسقطها).
     #
 
+    async def _alert_delivery_health_cached(self) -> Dict[str, Any]:
+        """v17.5 (الحزمة و — مواصفة §8): قسم alert_delivery لـ /health/full.
+
+        بكاش 30 ث — نسب آخر ساعة و24 ساعة + حالة الـoutbox (العمق وعمر
+        الأقدم) + حالة عضوية البوت + لافتة الأزمات (نسبة FULL دون 95%
+        خلال 15 دقيقة بعد 20 تنبيهاً على الأقل / فقدان العضوية / عمر أقدم
+        عنصر فوق ضعف الإمهال) — اللافتة تُسجَّل WARN مرة لكل دورة كاش.
+        فشل-آمن: أي خلل → قسم متاح=False.
+        """
+        now = time.time()
+        cached = getattr(self, "_alert_delivery_health_cache", None)
+        if cached and now - cached[0] < 30:
+            return cached[1]
+        section: Dict[str, Any] = {
+            "enabled": bool(getattr(CFG, "ALERT_RECEIPTS_ENABLED", False)),
+        }
+        try:
+            db = getattr(self, "db", None)
+            if db is None or not getattr(db, "is_connected", False):
+                section["available"] = False
+            else:
+                from alert_delivery import (
+                    STATE_DELIVERED_FULL as _FULL,
+                    STATE_FAILED_FINAL as _FAILED,
+                    STATE_HELD_NO_BOT as _HELD,
+                    STATE_PLANNED as _PLANNED,
+                    STATE_RETRY_WAIT as _RETRY,
+                )
+                now_ts = time.time()
+                out_states = (_PLANNED, "SENDING", _RETRY, _HELD)
+
+                async def _one(sql: str, params: tuple = ()) -> Any:
+                    try:
+                        return await db._fetchone(sql, params)
+                    except Exception:
+                        return None
+
+                depth_r = await _one(
+                    "SELECT COUNT(*) AS c FROM alerts WHERE delivery_state IN (?,?,?,?)",
+                    out_states)
+                oldest_r = await _one(
+                    "SELECT MIN(timestamp) AS t FROM alerts WHERE delivery_state IN (?,?,?,?)",
+                    out_states)
+                for label, cutoff in (("last_hour", now_ts - 3600), ("last_24h", now_ts - 86400)):
+                    full_r = await _one(
+                        "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state = ?",
+                        (cutoff, _FULL))
+                    any_r = await _one(
+                        "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state IS NOT NULL",
+                        (cutoff,))
+                    full_n = int((full_r or {}).get("c") or 0)
+                    any_n = int((any_r or {}).get("c") or 0)
+                    section[label] = {
+                        "full": full_n, "total": any_n,
+                        "full_rate": (round(full_n / any_n * 100.0, 2) if any_n else None),
+                    }
+                f15_r = await _one(
+                    "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state = ?",
+                    (now_ts - 900, _FULL))
+                a15_r = await _one(
+                    "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state IS NOT NULL",
+                    (now_ts - 900,))
+                f15n = int((f15_r or {}).get("c") or 0)
+                a15n = int((a15_r or {}).get("c") or 0)
+                oldest_ts = float((oldest_r or {}).get("t") or 0.0) or None
+                hold_s = max(30, int(getattr(CFG, "ALERT_BOT_HOLD_SECONDS", 180) or 180))
+                membership_lost = bool(
+                    getattr(self, "alert_bot", None) is not None
+                    and getattr(self.alert_bot, "membership_ok", None) is False)
+                banner: Dict[str, Any] = {"show": False, "reasons": []}
+                if a15n >= 20 and (f15n / a15n) < 0.95:
+                    banner["show"] = True
+                    banner["reasons"].append(
+                        f"full_rate_15m={round(f15n / a15n * 100, 1)}%<95%")
+                if membership_lost:
+                    banner["show"] = True
+                    banner["reasons"].append("membership_lost")
+                if oldest_ts and (now_ts - oldest_ts) > 2 * hold_s:
+                    banner["show"] = True
+                    banner["reasons"].append(
+                        f"outbox_oldest_age>{int(2 * hold_s)}s")
+                section["outbox"] = {
+                    "depth": int((depth_r or {}).get("c") or 0),
+                    "oldest_age_s": (round(now_ts - oldest_ts, 1) if oldest_ts else None),
+                }
+                section["membership_ok"] = (
+                    getattr(self, "alert_bot", None) is not None
+                    and getattr(self.alert_bot, "membership_ok", None))
+                section["banner"] = banner
+                if banner["show"]:
+                    logger.warning(
+                        f"[ALERT-DELIVERY] banner: {','.join(banner['reasons'])}")
+                section["available"] = True
+        except Exception as e:
+            section["available"] = False
+            section["error"] = type(e).__name__
+        self._alert_delivery_health_cache = (now, section)
+        return section
+
     async def _build_full_payload(self) -> Dict[str, Any]:
         """بناء حمولة /health/full كاملة — تُستدعى من حلقة اللقطة (كل 10s).
 
@@ -1307,6 +1406,10 @@ class EnhancedTelegramBot:
                 self.alert_bot.status_snapshot()
                 if getattr(self, "alert_bot", None) is not None else None
             ),
+            # ══ v17.5 (الحزمة و — مواصفة §8): قسم alert_delivery ══
+            # بكاش 30 ث — بلا استعلام ثقيل لكل طلب (اللقطة كل 10s، القسم
+            # يُحسب كل 30s فقط).
+            "alert_delivery": await self._alert_delivery_health_cached(),
             # v14.6.1: حقل db_down صريح — المستهلكون (لوحات/سكربتات) يقرؤونه
             # من اللقطة بدل استنتاج من كود HTTP.
             "db_down": bool(db_down),
