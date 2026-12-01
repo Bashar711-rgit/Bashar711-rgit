@@ -201,8 +201,8 @@ class TestClickableName:
         """spec #3/#14: المستخدم يرى «👤 نواف محمد» فقط — الرابط داخل href
         (الصيغة المرجعية الموحدة v14.9.3)."""
         built = build_alert_html(_data())
-        # السطر الظاهر: 👤 ثم الاسم بين وسوم الرابط ثم سطر المعرف (v14.9.3)
-        assert built["text"].startswith("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\nالمرسل : ID 5601276336\n")
+        # السطر الظاهر: 👤 ثم الاسم بين وسوم الرابط (v17.3 — بلا سطر معرف)
+        assert built["text"].startswith("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n")
         # لا رابط خام خارج الوسوم: بعد إزالة قيم href لا يبقى أي tg:// (رابط
         # المرسل داخل href دائماً) — ولا أي t.me خارج سطر «رابط الرساله :»
         # الشرعي (v14.9.3 يُظهر رابط الرسالة الحقيقي نصاً في سطره المخصص).
@@ -241,9 +241,9 @@ class TestClickableName:
         # v14.7.0: رابط الكيان = selected_url (tg://user?id — مخطط موثّق
         # لكل العملاء؛ يُصلَّح ذاتياً لرابط الرسالة عند رفض الخادم)
         assert name_ent.url == f"tg://user?id={SENDER_ID}"
-        # القالب نفسه (v14.9.3): 👤 ← الاسم ← المرسل : ID ← نص الرساله : ← النص
+        # القالب نفسه (v17.3): 👤 ← الاسم ← نص الرساله : ← النص — المعرفات بالخلفية
         assert pack["plain_text"].startswith(
-            "👤 نواف محمد\nالمرسل : غير معروف\nنص الرساله :\nنص الرسالة")
+            "👤 نواف محمد\nنص الرساله :\nنص الرسالة")
         # كيان واحد فقط للاسم — بلا كيان ثانٍ للاسم البديل (v14.9.3)
         assert len(ents) == 1
 
@@ -270,9 +270,9 @@ class TestClickableName:
         assert name_ents[0].url == "https://t.me/c/1234567890/77"
         from contact_target import SENDER_LABEL as _SL
         assert name_ents[0].offset == utf16_len(_SL)
-        # النص الظاهر لا يتغير إطلاقاً — الرابط الداخلي فقط (v14.9.3، بلا
-        # sender_id ممرَّر → «المرسل : غير معروف» وبلا سطر رابط)
-        assert pack["plain_text"] == "👤 نواف محمد\nالمرسل : غير معروف\nنص الرساله :\nنص الرسالة"
+        # النص الظاهر لا يتغير إطلاقاً — الرابط الداخلي فقط (v17.3 — بلا
+        # سطر معرف — المعرفات بالخلفية)
+        assert pack["plain_text"] == "👤 نواف محمد\nنص الرساله :\nنص الرسالة"
 
     def test_entity_pack_rule_tag_appended(self):
         pack = build_alert_entity_pack("نواف", "نص",
@@ -377,8 +377,8 @@ class TestAlertBotSend:
         assert ok is True and method == "username" and reason == ""
         sent = bot.calls[0]["payload"]
         assert sent["parse_mode"] == "HTML"
-        # v17.2: الاسم المعروض + Username معاً (بلا إخفاء الاسم)
-        assert sent["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\nالمرسل : ID 5601276336\n")
+        # v17.2: الاسم المعروض + Username معاً (بلا إخفاء الاسم) — v17.3: بلا سطر معرف
+        assert sent["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\n")
 
     @pytest.mark.asyncio
     async def test_send_user_id_button_without_username(self):
@@ -429,9 +429,8 @@ class TestAlertBotSend:
             for e in ents
         )
         # النص الظاهر في الطبقة الاحتياطية يطابق القالب (بلا وسوم HTML)
-        # v14.9.3: 👤 ثم الاسم ثم «المرسل : ID» ثم «نص الرساله :» ثم النص
-        # v17.2: سطر معرف المحادثة في مسار MTProto الاحتياطي أيضاً
-        assert call["text"].startswith("👤 نواف محمد\nالمرسل : ID 5601276336\nالمحادثة : -100111222333\nنص الرساله :\n")
+        # v17.3: 👤 ثم الاسم ثم «نص الرساله :» ثم النص — المعرفات بالخلفية
+        assert call["text"].startswith("👤 نواف محمد\nنص الرساله :\n")
 
     @pytest.mark.asyncio
     async def test_no_token_safe_fallback(self):
@@ -444,7 +443,7 @@ class TestAlertBotSend:
     async def test_alert_never_lost_on_avatar_failure(self):
         """spec #21: الصورة optional — فشلها لا يمنع الاسم ولا الزر."""
         built = build_alert_html(_data(sender_photo_available=False))
-        assert built["text"].startswith("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\nالمرسل : ID")
+        assert built["text"].startswith("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n")
         assert "مراسلة" in [b["text"] for b in built["buttons"][0]]  # v17.2
 
 
@@ -601,8 +600,8 @@ class TestSpecTenCases:
         built = build_alert_html(_data(sender_id=123456789, sender_username="@iesk1"))
         assert 'href="https://t.me/iesk1"' in built["text"]
         assert {"text": "مراسلة", "url": "https://t.me/iesk1"} in built["buttons"][0]  # v17.2
-        # v17.2: الاسم الظاهر + @username معاً والرابط t.me
-        assert built["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\nالمرسل : ID 123456789\n")
+        # v17.2: الاسم الظاهر + @username معاً والرابط t.me — v17.3: بلا سطر معرف
+        assert built["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\n")
 
     def test_case2_no_username_uid_5601276336(self):
         """Test 2: username=None + user_id=5601276336 → clickable عبر user_id."""
@@ -772,13 +771,11 @@ class TestMetrics:
 
 class TestFinalTemplate:
     def test_exact_shape(self):
-        """الشكل النهائي الفعّال — الصيغة المرجعية الموحدة v14.9.3:
-        👤 ← المرسل : ID ← نص الرساله : ← النص ← رابط الرساله : ←
-        [زر المرسل (الاسم الظاهر)][جروب]."""
+        """الشكل النهائي الفعّال — الصيغة المرجعية v17.3:
+        👤 ← نص الرساله : ← النص ← رابط الرساله : ←
+        [زر المرسل (الاسم الظاهر)][جروب]. المعرفات في الخلفية حصراً."""
         built = build_alert_html(_data())
         expected_head = ("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>"
-                         "\nالمرسل : ID 5601276336"
-                         "\nالمحادثة : -100111222333"  # v17.2: معرف المحادثة
                          "\nنص الرساله :\nنص الرسالة الأصلي"
                          "\nرابط الرساله : https://t.me/c/111222333/4242")
         assert built["text"] == expected_head
@@ -801,7 +798,7 @@ class TestFinalTemplate:
         text, buttons = m._build_alert(sender, chat, "واجب", "النص", {},
                                        contact_target=target)
         assert text == ("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n"
-                        "المرسل : ID 5601276336\nالمحادثة : -100111222333\nنص الرساله :\nالنص"
+                        "نص الرساله :\nالنص"
                         "\nرابط الرساله : https://t.me/c/111222333/4242")
         # v14.9.3 + v16.5.0: نفس اللوحة لكل المسارات (زر المرسل باسمه الظاهر ← جروب برابط الرسالة)
         assert buttons == [[

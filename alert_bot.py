@@ -916,20 +916,12 @@ def build_alert_html(
     else:
         sender_html = InputSanitizer.escape_html(header_name)
         contact_method = "text_only"
-    id_value = f"ID {sender_id}" if sender_id > 0 else ID_UNKNOWN_TEXT
-    id_line = f"\n{SENDER_ID_LABEL}{id_value}"
-
-    # ══ v17.2 (الميزة الإلزامية): سطر معرف المجموعة/القناة التي وردت منها
-    # الرسالة — قيمة حقيقية فقط؛ بلا معرف → لا سطر (لا اختلاق معرفات).
-    try:
-        _cid_raw = data.get("chat_id")
-        _cid = int(_cid_raw) if _cid_raw is not None else 0
-    except Exception:
-        _cid = 0
-    chat_id_line = (
-        f"\n{CHAT_ID_LABEL}{InputSanitizer.escape_html(str(_cid))}"
-        if _cid != 0 else ""
-    )
+    # ══ v17.3 (طلب المالك): معرف المرسل ومعرف المجموعة لا يُعرَضا في نص
+    # التنبيه — يبقيان عاملين في الخلفية حصراً (بناء الأزرار، أعمدة قاعدة
+    # البيانات الجديدة v17.3، اللوغ، ردّ callback الاحتياطي). لا سطر
+    # «المرسل : ID» ولا سطر «المحادثة :» في البطاقة المعروضة إطلاقاً —
+    # sender_id يُمرر للخلفية عبر button_kwargs وchat_id عبر بناء روابط
+    # القروب أدناه.
 
     # ── سطر «🏷 قاعدة» (ميزة محرك القواعد) — عند وجوده فقط ──
     rule_tag = (analysis or {}).get("rule_tag") if isinstance(analysis, dict) else None
@@ -975,7 +967,7 @@ def build_alert_html(
     # ── قسم نص الرسالة — النص الأصلي كما ورد (الأسطر واللغة والرموز
     # والروابط)، مهرباً HTML فقط كي لا تُفسد وسوم المستخدم الشكل. الحاجز
     # الوحيد: حد تيليجرام 4096 للرسالة كلها (قص مع "…" وتحذير لوج).
-    header = f"{CARD_NAME_PREFIX}{sender_html}{id_line}{chat_id_line}"
+    header = f"{CARD_NAME_PREFIX}{sender_html}"
     msg_label = f"\n{MSG_TEXT_LABEL}\n"
     link_line = f"\n{MSG_LINK_LABEL}{InputSanitizer.escape_html(link)}" if link else ""
 

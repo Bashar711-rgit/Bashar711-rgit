@@ -94,10 +94,10 @@ class TestBuildAlertHtml:
             group_link="https://t.me/sultanu1999",
         )
         assert built["contact_method"] == "username"
-        # v14.9.3 (الصيغة المرجعية الموحدة): 👤 ← الاسم رابط ← المرسل : ID ← نص الرساله :
+        # v17.3 (طلب المالك): 👤 ← الاسم رابط ← نص الرساله : — المعرفات بالخلفية
         # v17.2: الاسم المعروض + Username معاً (حفظ وعرض كليهما)
         assert built["text"].startswith(
-            '👤 <a href="https://t.me/Lara507">هناء العنزي — @Lara507</a>\nالمرسل : ID 6079171409\n'
+            '👤 <a href="https://t.me/Lara507">هناء العنزي — @Lara507</a>\n'
         )
         assert "\nنص الرساله :\n" in built["text"]
         # بلا رموز قديمة وبلا blockquote/اقتباس (👤 رأس البطاقة v14.9.3)
@@ -116,9 +116,9 @@ class TestBuildAlertHtml:
         @username مُختلق، وزر المرسل باسم الظاهر (الأزرار من بيانات التنبيه نفسه)."""
         built = build_alert_html(_data(), msg_link=None, group_link=None)
         assert built["contact_method"] == "mention_button"
-        # بلا username → الاسم الظاهر برابط tg://user (v14.9.3)
+        # بلا username → الاسم الظاهر برابط tg://user (v14.9.3، v17.3 بلا سطر معرف)
         assert built["text"].startswith(
-            '👤 <a href="tg://user?id=6079171409">هناء العنزي</a>\nالمرسل : ID 6079171409\n'
+            '👤 <a href="tg://user?id=6079171409">هناء العنزي</a>\n'
         )
         assert "— @" not in built["text"]
         # _data() لديه chat_id=-100111222333 وmessage_id=4242 → روابط خاصة صالحة
@@ -222,8 +222,8 @@ class TestBuildAlertHtml:
 
     def test_never_raises_on_garbage(self):
         built = build_alert_html({"sender_id": "x", "chat_id": None, "message_id": None, "text": None})
-        # v14.9.3: بلا معرف صالح → «المرسل : غير معروف» وبلا سطر رابط
-        assert "المرسل : غير معروف" in built["text"] and "نص الرساله :" in built["text"]
+        # v17.3: بلا معرفات معروضة — القالب سليم وبلا سطر رابط
+        assert built["text"].startswith("👤 ") and "نص الرساله :" in built["text"]
         assert "رابط الرساله :" not in built["text"]
         # لا مرسل ولا روابط → كل الأزرار تُحذف بصدق (لا أزرار معطلة)
         assert built["buttons"] == []
@@ -644,8 +644,8 @@ class TestMonitorIntegration:
         assert call.get("buttons"), "لوحة الأزرار يجب أن تُحاول في المسار الاحتياطي"
         kb0 = (call.get("buttons") or [[]])[0]
         assert [b.get("text") for b in kb0] == ["عرض الرسالة", "مراسلة"]  # v17.2
-        # القالب الموحد v14.9.3 (نفس نص HTML لمسار Bot API)
-        assert "المرسل : ID" in call["text"] and "نص الرساله :" in call["text"]
+        # القالب الموحد v17.3 (نفس نص HTML لمسار Bot API — بلا معرفات معروضة)
+        assert "نص الرساله :" in call["text"]
         assert "💬" not in call["text"]
         await db._flush()  # add_alert دفعي — الصف يظهر بعد flush
         row = await db._fetchone(

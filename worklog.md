@@ -1,4 +1,23 @@
 ---
+---
+## 2026-12-01 — v17.3 — المعرفات للخلفية + حفظ كل بيانات كل تنبيه في قاعدة البيانات (طلب المالك)
+
+### جوهر التغيير
+1. **البطاقة المعروضة بلا معرفات**: سطرا «المرسل : ID …» و«المحادثة : …» أُزيلا من نص التنبيه نهائياً (مسار Bot API في alert_bot.py ومسار MTProto الاحتياطي في contact_target.py build_alert_entity_pack). المرسل يظهر «👤 الاسم — @username» فقط ثم نص الرسالة ورابطها. **المعرفات تعمل في الخلفية حصراً**: بناء الأزرار (button_kwargs.sender_id)، ردّ callback الاحتياطي «مراسلة» (حمولة الزر تحمل ID)، اللوغ، وردّ المعلومات المنبثق عند الضغط.
+2. **قاعدة البيانات تحفظ كل بيانات كل تنبيه** (السبب الجذري لفشل الأزرار في أعادة البناء): جدول alerts أُثرى بـ9 أعمدة جديدة عبر ترحيل idempotent v17.3 (يعمل على SQLite وPostgreSQL): sender_username, sender_display, sender_contact_url, message_id, msg_link, group_link, chat_username, topic_id, buttons_json. كل تنبيه يُحفظ لحظة الإرسال بكل ما يلزم لإعادة بناء أزراره دون أي اشتقاق من نص معروض أو لقطة أخيرة.
+3. **التوصيل**: monitors._record_sent_alert يستنتج ويحفظ الحقول من بيانات الرسالة + روابط الأزرار الفعلية، وbuttons_json لقطة الأزرار المرسلة.
+
+### الملفات
+- alert_bot.py: حذف id_line/chat_id_line من build_alert_html (البطاقة: 👤 + نص + رابط).
+- contact_target.py: build_alert_entity_pack بلا سطرا المعرف — القالب موحد بين المسارين.
+- database.py: أعمدة alerts الجديدة + _migrate_alert_context + AlertRecord موسّع + 3 مواضع كتابة (add_alert الدفعي، add_alert_immediate الفوري، _flush).
+- monitors.py: _record_sent_alert يحفظ كل بيانات بناء الأزرار لكل تنبيه.
+
+### الاختبارات
+- تحديث عقود القالب الذهبية في 12 ملف اختبار (v17.2 معرض ID أصبح v17.3 خلفية) + بيانات SimpleNamespace في test_queue_v15_8 + helper _visible في test_sender_contact_url_v17_2.
+- **السويت الكاملة: 53 فاشل = نفس فاشلات dashboard القديمة المثبتة — صفر انحدار جديد.**
+- تحقق يدوي: ترحيل قاعدة SQLite قديمة (+9 أعمدة) وتدوير سجل كامل عبر add_alert_immediate نجح بكل الحقول.
+
 Task ID: v15.2.0 (dashboard-accounts: link-new-telegram-account)
 Agent: Z.ai Code (main orchestrator)
 Task: تطوير قسم الحسابات في لوحة التحكم — ربط حساب تيليجرام جديد كاملاً من تبويب «الحسابات» في /admin (رقم ← رمز ← 2FA عند الحاجة ← تحقق ← حفظ جلسة مشفّرة ← تفعيل مراقب حي) دون إعادة نشر ودون لمس محرك Telethon أو الفلترة

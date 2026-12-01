@@ -382,11 +382,13 @@ class TestCardV13:
         assert visible.split("\n")[0] == "👤 ليان — @layan_l9"
 
     def test_2_sender_line_present(self):
-        """v14.9.3: سطر المعرف «المرسل : ID …» بصيغة الصورة المرجعية حرفياً."""
+        """v17.3 (طلب المالك): سطر المعرف أُزيل من البطاقة — المعرف يعمل
+        في الخلفية حصراً (الأزرار/قاعدة البيانات/اللوغ)."""
         built = build_alert_html(_data())
         visible = _visible(built["text"])
         lines = visible.split("\n")
-        assert lines[1] == "المرسل : ID 6079171409"
+        assert "المرسل : " not in visible
+        assert lines[1] == "نص الرساله :"
 
     def test_3_message_label_present(self):
         built = build_alert_html(_data())
@@ -462,8 +464,8 @@ class TestCardV13:
         assert int(getattr(first, "offset", -1)) == utf16_len(SENDER_LABEL)
         assert int(getattr(first, "length", -1)) == utf16_len("@layan_l9")
         assert getattr(first, "url", "") == "https://t.me/layan_l9"
-        # النص العادي يطابق قالب HTML مرئياً (الصيغة المرجعية الموحدة v14.9.3)
-        assert pack["plain_text"].startswith("👤 @layan_l9\nالمرسل : ")
+        # النص العادي يطابق قالب HTML مرئياً (الصيغة المرجعية v17.3)
+        assert pack["plain_text"].startswith("👤 @layan_l9\nنص الرساله :")
 
     def test_11_echo_guard_recognizes_v13_card(self):
         built = build_alert_html(_data())

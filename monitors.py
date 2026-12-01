@@ -214,9 +214,11 @@ from nav_resolver import is_valid_username as _nav_valid_username
 from message_context import (  # noqa: E402
     build_group_root_url as _mc_build_group_root_url,
     build_group_urls as _mc_build_group_urls,
+    clean_candidate_username as _mc_clean_username,
 )
 from nav_resolver import private_supergroup_inner_id as _nav_inner_id
 from nav_resolver import harden_sender_anchor as _nav_harden_anchor
+from alert_bot import build_alert_buttons as _mc_build_alert_buttons
 from alert_bot import build_alert_html as _build_alert_v108
 from contact_target import (
     resolve_contact_target as _resolve_contact_target,
@@ -3708,10 +3710,78 @@ class EnhancedAccountMonitor:
         safe_keyword = keyword
         if isinstance(safe_keyword, (tuple, list)): safe_keyword = safe_keyword[0] if safe_keyword else ""
         if not isinstance(safe_keyword, str): safe_keyword = str(safe_keyword) if safe_keyword is not None else ""
+        # ══ v17.3 (طلب المالك): كل تنبيه يُحفظ بكل بياناته في قاعدة البيانات
+        # — الأزرار تُبنى لاحقاً دائماً من صف التنبيه المحفوظ (يوزرنيم، اسم
+        # المرسل، رابط المراسلة، رابط الرسالة، رابط القروب، المعرفات) — لا
+        # إعادة اشتقاق من نص معروض ولا من لقطة أخيرة.
+        _rec_username = ""
+        try:
+            _rec_username = _mc_clean_username(data.get("sender_username"))
+            if not _rec_username:
+                for _ru in (data.get("sender_usernames") or []):
+                    _raw_u = _ru if isinstance(_ru, str) else getattr(_ru, "username", None)
+                    _cu = _mc_clean_username(_raw_u)
+                    if _cu:
+                        _rec_username = _cu
+                        break
+        except Exception:
+            _rec_username = ""
+        try:
+            _rec_mid = int(data.get("message_id") or 0)
+        except Exception:
+            _rec_mid = 0
+        try:
+            _rec_topic = int(data.get("topic_id") or 0)
+        except Exception:
+            _rec_topic = 0
+        _rec_chat_username = ""
+        try:
+            _rec_chat_username = _mc_clean_username(
+                data.get("chat_username") if data.get("chat_username") is not None
+                else data.get("username")
+            )
+        except Exception:
+            _rec_chat_username = ""
+        _rec_msg_link = str(button_message_url or "").strip()
+        if _rec_msg_link == "#":
+            _rec_msg_link = ""
+        _rec_contact_url = str(button_user_url or "").strip()
+        if _rec_contact_url == "#":
+            _rec_contact_url = ""
+        _rec_group_link = ""
+        try:
+            _rec_group_link = _mc_build_group_root_url(
+                data, data.get("chat_id"), data.get("invite_link")
+            ) or ""
+        except Exception:
+            _rec_group_link = ""
+        _rec_buttons_json = ""
+        try:
+            _rec_buttons = _mc_build_alert_buttons(
+                sender_id=sender_id,
+                sender_username=_rec_username or None,
+                msg_link=_rec_msg_link or None,
+                group_link=_rec_group_link or None,
+                contact_url=_rec_contact_url or None,
+            )
+            _rec_buttons_json = json.dumps(
+                _rec_buttons, ensure_ascii=False, separators=(",", ":")
+            )[:2000]
+        except Exception:
+            _rec_buttons_json = ""
         try:
             await self.db.add_alert_immediate(AlertRecord(message_hash=msg_hash, chat_id=chat_id, sender_id=sender_id,
                 account_name=account_name, keyword=safe_keyword, alert_text=alert_text, timestamp=time.time(),
-                contact_method=(contact_method or "")[:20]))
+                contact_method=(contact_method or "")[:20],
+                sender_username=_rec_username,
+                sender_display=str(display_name or "")[:255],
+                sender_contact_url=_rec_contact_url[:500],
+                message_id=_rec_mid,
+                msg_link=_rec_msg_link[:500],
+                group_link=_rec_group_link[:500],
+                chat_username=_rec_chat_username,
+                topic_id=_rec_topic,
+                buttons_json=_rec_buttons_json))
         except Exception as _air_err:
             logger.debug(f"immediate receipt failed [{account_name}]: {type(_air_err).__name__}")
         try:

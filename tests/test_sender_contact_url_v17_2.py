@@ -91,6 +91,13 @@ def _data(**over: Any) -> Dict[str, Any]:
     return base
 
 
+def _visible(text: str) -> str:
+    """النص كما يراه المستخدم — نزع وسوم HTML وحل الكيانات المهربة (v17.3)."""
+    import html as _h
+    import re as _re
+    return _h.unescape(_re.sub(r"<[^>]+>", "", text))
+
+
 # ════════════════════════════════════════════════════════════════════════
 # 1) الدالة المركزية الموحدة — الحالات الثلاث
 # ════════════════════════════════════════════════════════════════════════
@@ -280,7 +287,9 @@ class TestMandatorySenderMatrix:
     def test_case1_sender_with_username_and_id(self):
         built = build_alert_html(_data())
         assert f"https://t.me/{SPEC_USERNAME}" in built["text"]
-        assert f"ID {SPEC_USERNAME_ID}" in built["text"]
+        # v17.3: المعرف بالخلفية (button_kwargs) — لا عرض في البطاقة
+        assert f"ID {SPEC_USERNAME_ID}" not in built["text"]
+        assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
         assert _contact_btn(built)["url"] == f"https://t.me/{SPEC_USERNAME}"
 
     def test_case2_sender_without_username_with_id(self):
@@ -290,10 +299,10 @@ class TestMandatorySenderMatrix:
         assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_ID_ONLY}"
 
     def test_case3_single_char_name(self):
-        """اسم حرف واحد — يُعرض كما هو مع ID، بلا قيم وهمية."""
+        """اسم حرف واحد — يُعرض كما هو، بلا قيم وهمية (v17.3: بلا عرض ID)."""
         built = build_alert_html(_data(sender_display="F", sender_username=None))
         assert ">F</a>" in built["text"]
-        assert f"ID {SPEC_USERNAME_ID}" in built["text"]
+        assert "ID " not in _visible(built["text"])
         assert "@None" not in built["text"] and "@Unknown" not in built["text"]
 
     def test_case4_arabic_name(self):
@@ -322,7 +331,8 @@ class TestMandatorySenderMatrix:
 
     def test_case8_missing_or_invalid_id(self):
         built = build_alert_html(_data(sender_id=0, sender_username=None))
-        assert "غير معروف" in built["text"]
+        # v17.3: بلا معرف → لا زر مراسلة ولا أي معرف مُختلَق معروض
+        assert "ID " not in _visible(built["text"])
         assert _contact_btn(built) == {}
 
     def test_case9_two_senders_two_links(self):
@@ -335,13 +345,14 @@ class TestMandatorySenderMatrix:
         assert _contact_btn(b1)["url"] != _contact_btn(b2)["url"]
 
     def test_case10_same_sender_twice_same_binding(self):
-        """تنبيهان من الشخص نفسه → نفس بيانات المرسل الصحيحة في كل تنبيه."""
+        """تنبيهان من الشخص نفسه → نفس بيانات المرسل الصحيحة في كل تنبيه
+        (الربط عبر الخلفية/الأزرار — لا عبر عرض المعرف)."""
         b1 = build_alert_html(_data(message_id=1))
         b2 = build_alert_html(_data(message_id=2))
         assert _contact_btn(b1)["url"] == _contact_btn(b2)["url"]
         assert _contact_btn(b1)["url"] == f"https://t.me/{SPEC_USERNAME}"
-        assert f"ID {SPEC_USERNAME_ID}" in b1["text"]
-        assert f"ID {SPEC_USERNAME_ID}" in b2["text"]
+        assert b1["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
+        assert b2["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -350,19 +361,23 @@ class TestMandatorySenderMatrix:
 
 class TestSenderIdentityPreserved:
     def test_card_shows_name_username_id_link_chat(self):
-        """حفظ وعرض: الاسم + Username + ID + رابط الرسالة + معرف المحادثة."""
+        """حفظ وعرض: الاسم + Username + رابط الرسالة — v17.3: المعرفات
+        (ID المرسل ومعرف المحادثة) تعمل في الخلفية حصراً ولا تُعرض في
+        البطاقة؛ تُحفظ في أعمدة قاعدة البيانات الكاملة لكل تنبيه."""
         built = build_alert_html(_data())
         t = built["text"]
         assert ">ام تهاني — @NADA_SALEH_AL_ATEEQ2</a>" in t   # الاسم + Username
-        assert f"ID {SPEC_USERNAME_ID}" in t          # Telegram User ID
+        assert f"ID {SPEC_USERNAME_ID}" not in t      # v17.3: بلا عرض ID
+        assert f"المحادثة : " not in t                # v17.3: بلا عرض معرف المحادثة
+        # والخلفية تحمل المعرفات كاملة (button_kwargs — مصدر الأزرار والسجل)
+        assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
         assert f"رابط الرساله : https://t.me/{SPEC_CHAT}/{SPEC_MSG_ID}" in t
-        assert f"المحادثة : {SPEC_CHAT_ID}" in t      # معرف المجموعة/القناة
 
     def test_card_without_username_shows_name_and_id_naturally(self):
-        """بلا username → الاسم وID بصورة طبيعية — بلا @None/@Unknown."""
+        """بلا username → الاسم طبيعياً — بلا @None/@Unknown (v17.3: بلا
+        عرض ID في البطاقة — يعمل في الخلفية)."""
         t = build_alert_html(_data(sender_username=None))["text"]
         assert ">ام تهاني</a>" in t
-        assert f"ID {SPEC_USERNAME_ID}" in t
         assert "@None" not in t and "@Unknown" not in t
         assert "UNAVAILABLE" not in t and "NOT_APPLICABLE" not in t
 
@@ -371,7 +386,7 @@ class TestSenderIdentityPreserved:
         assert "المحادثة :" not in built["text"]
 
     def test_name_clickable_with_valid_link(self):
-        """اسم المرسل قابل للنقر عند توفر رابط صالح، مع المحافظة على ID."""
+        """اسم المرسل قابل للنقر عند توفر رابط صالح (المعرف بالخلفية)."""
         built = build_alert_html(_data())
         assert '<a href="https://t.me/NADA_SALEH_AL_ATEEQ2">' in built["text"]
         built2 = build_alert_html(_data(sender_id=SPEC_ID_ONLY,
@@ -379,7 +394,7 @@ class TestSenderIdentityPreserved:
         assert f'<a href="tg://user?id={SPEC_ID_ONLY}">' in built2["text"]
 
     def test_entity_pack_same_header_and_chat_line(self):
-        """مسار MTProto الاحتياطي: نفس الترويسة وسطر المحادثة."""
+        """مسار MTProto الاحتياطي: نفس الترويسة — v17.3: بلا معرفات معروضة."""
         built = build_alert_html(_data())
         pack = build_alert_entity_pack(
             built["display"], "نص", built["contact_target"],
@@ -389,8 +404,8 @@ class TestSenderIdentityPreserved:
             chat_id=SPEC_CHAT_ID,
         )
         assert f"👤 ام تهاني — @{SPEC_USERNAME}" in pack["plain_text"]
-        assert f"المحادثة : {SPEC_CHAT_ID}" in pack["plain_text"]
-        assert f"ID {SPEC_USERNAME_ID}" in pack["plain_text"]
+        assert f"المحادثة : " not in pack["plain_text"]
+        assert f"ID {SPEC_USERNAME_ID}" not in pack["plain_text"]
 
 
 # ════════════════════════════════════════════════════════════════════════

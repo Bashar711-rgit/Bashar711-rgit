@@ -78,14 +78,17 @@ def _visible(text: str) -> str:
 def _assert_template_contract(text: str, *, username: str = None,
                               name: str = None, body: str = None,
                               sender_id: Any = None) -> None:
-    """العقد الحرفي — v17.2 (الميزة الإلزامية) — مشترك بين كل الحالات.
+    """العقد الحرفي — v17.3 (طلب المالك) — مشترك بين كل الحالات.
 
     البطاقة تبدأ بسطر «👤 {الاسم — @username | الاسم | @username}» ثم
-    «المرسل : ID …» ثم «المحادثة : …» ثم «نص الرساله :» ثم النص الأصلي
-    (سطر واحد بعد التسمية) ثم سطر «رابط الرساله :»."""
+    «نص الرساله :» ثم النص الأصلي (سطر واحد بعد التسمية) ثم سطر
+    «رابط الرساله :».
+
+    v17.3: معرف المرسل ومعرف المجموعة **لا يُعرَضان** في البطاقة — يعملان
+    في الخلفية حصراً (الأزرار/قاعدة البيانات/اللوغ)."""
     visible = _visible(text)
     lines = visible.split("\n")
-    # 1) الترتيب: 👤 ← المرسل : ID ← المحادثة ← نص الرساله : ← النص ← رابط الرساله :
+    # 1) الترتيب: 👤 ← نص الرساله : ← النص ← رابط الرساله :
     assert lines[0].startswith("👤 "), f"سطر الاسم مفقود: {lines[0]!r}"
     if username and name:
         assert lines[0] == f"👤 {name} — @{username}", f"سطر الاسم لا يطابق: {lines[0]!r}"
@@ -93,12 +96,10 @@ def _assert_template_contract(text: str, *, username: str = None,
         assert lines[0] == f"👤 @{username}", f"سطر الاسم لا يطابق: {lines[0]!r}"
     elif name:
         assert lines[0] == f"👤 {name}", f"سطر الاسم لا يطابق: {lines[0]!r}"
-    assert lines[1].startswith("المرسل : "), f"سطر المعرف مفقود: {lines[1]!r}"
-    if sender_id is not None:
-        if sender_id and int(sender_id) > 0:
-            assert lines[1] == f"المرسل : ID {sender_id}", f"سطر المعرف لا يطابق: {lines[1]!r}"
-        else:
-            assert lines[1] == "المرسل : غير معروف", f"بلا معرف → غير معروف: {lines[1]!r}"
+    # v17.3: لا سطر معرف المرسل ولا سطر معرف المحادثة في البطاقة المعروضة
+    assert "المرسل : " not in visible, "معرف المرسل لا يُعرض في التنبيه (v17.3)"
+    assert "المحادثة : " not in visible, "معرف المحادثة لا يُعرض في التنبيه (v17.3)"
+    assert lines[1] == "نص الرساله :", f"التسمية تلي الاسم مباشرة: {lines[1]!r}"
     assert "\nنص الرساله :\n" in visible, "قسم «نص الرساله :» بترتيبه مطلوب"
     # 2) بلا رموز قديمة وبلا اقتباس (👤 مطلوب الآن — رأس البطاقة v14.9.3)
     assert "💬" not in text
@@ -237,9 +238,9 @@ class TestContentCases:
         visible = _visible(built["text"])
         lines = visible.split("\n")
         link_idx = next(i for i, l in enumerate(lines) if l.startswith("رابط الرساله :"))
-        # بعد: 👤 / المرسل : ID / المحادثة : … / نص الرساله : (v17.2)
-        assert lines[2].startswith("المحادثة : ")
-        body = "\n".join(lines[4:link_idx])
+        # بعد (v17.3): 👤 / نص الرساله : / النص — المعرفات في الخلفية حصراً
+        assert lines[1] == "نص الرساله :"
+        body = "\n".join(lines[2:link_idx])
         assert body == multi
 
     def test_case8_html_marks_and_quotes(self):
@@ -269,11 +270,11 @@ class TestContentCases:
         assert "نص الرساله :\n\nرابط الرساله :" in visible
         assert "<blockquote>" not in built["text"]
         assert len(_row(built)) >= 1
-        # حزمة الكيانات للمسار الاحتياطي بنفس القالب (v14.9.3)
+        # حزمة الكيانات للمسار الاحتياطي بنفس القالب (v17.3 — بلا معرفات معروضة)
         t = resolve_contact_target(sender_id=SENDER_ID)
         pack = build_alert_entity_pack("محمد العمري", "", t)
         assert pack["plain_text"].startswith(
-            "👤 محمد العمري\nالمرسل : غير معروف\nنص الرساله :\n")
+            "👤 محمد العمري\nنص الرساله :\n")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -435,7 +436,7 @@ class TestAllSendPathsCase:
                                    first_name="محمد", last_name="العمري")
         pack = build_alert_entity_pack("محمد العمري", ORIG, t,
                                        header_name="محمد العمري — @user1")
-        expected = ("👤 محمد العمري — @user1\nالمرسل : غير معروف\nنص الرساله :\n" + ORIG)
+        expected = ("👤 محمد العمري — @user1\nنص الرساله :\n" + ORIG)
         assert pack["plain_text"] == expected
         ents = pack["formatting_entities"]
         assert len(ents) == 1  # كيان واحد للاسم — بلا كيان ثانٍ للاسم البديل
