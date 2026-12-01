@@ -1345,8 +1345,8 @@ class Config:
 #     الحدث الطازج يُسلّم متأخراً بدل إسقاطه (قتل نمط stale_dropped_
 #     queue_wait=285 أسقاط من بوت حي). فوق التشبع يبقى صمام القبول
 #     عند الالتقاط هو الحارس (تكلفة صفر كما v15.4.1).
-BOT_VERSION: Final = "16.5.0"
-BOT_CODENAME: Final = "Admin Center Dashboard — blocked lists / people browser / rules CRUD / feature switches / bulk ops + search, all DB-driven hot-applied, zero touch to the message path | v16.5.0: أزرار التنبيه توصل فعلاً — جروب → الرسالة داخل القروب، مراسلة بلا رابط دعوة ميت"
+BOT_VERSION: Final = "17.5.0"
+BOT_CODENAME: Final = "موثوقية أزرار التنبيهات — إيصالات تسليم 100% + مخطط تنبيه AlertSpec + مدقق روابط صارم + سلّم مرشّحي المرسل مع reach_class + محرك تسليم deliver_alert بميزانيات منفصلة + outbox بقفل ذرّي + إصلاح متدهور من اللوحة + مراقبة [DELIVERY] | v17.5: كل سلوك جديد خلف أعمال ALERT_* — shadow افتراضياً"
 
 # =============================================================================
 # Pre-built config instance
