@@ -4369,7 +4369,10 @@ class EnhancedDatabase:
             logger.debug(f"get_alert_spec skipped: {type(e).__name__}: {str(e)[:120]}")
             return None
 
-    _OUTBOX_CLAIM_STATES = ("PLANNED", "RETRY_WAIT", "HELD_NO_BOT")
+    # v17.5 (مواصفة §5.8): حالات السحب — تشمل SENDING ذات الـlease
+    # المنتهي (عامل انهار بين السحب والإنهاء → يُسترد بالقفل المنقضي).
+    # صف SENDING الحي (قفله مستقبلي) لا يُسحب بفضل شرط lease_until.
+    _OUTBOX_CLAIM_STATES = ("PLANNED", "SENDING", "RETRY_WAIT", "HELD_NO_BOT")
 
     async def claim_alerts_for_delivery(self, *, limit: int = 1, lease_seconds: float = 60.0) -> List[Dict[str, Any]]:
         """v17.5 (مواصفة §8): سحب ذرّي لصفوف الـoutbox بلا تعارض —
@@ -4380,8 +4383,9 @@ class EnhancedDatabase:
             now = time.time()
             lease_until = now + max(10.0, float(lease_seconds or 60.0))
             states = self._OUTBOX_CLAIM_STATES
-            state_clause = "delivery_state IN (?, ?, ?)"
-            pg_state_clause = "delivery_state IN ($2, $3, $4)"
+            state_clause = "delivery_state IN (" + ", ".join("?" * len(states)) + ")"
+            pg_state_clause = "delivery_state IN (" + ", ".join(
+                f"${i + 2}" for i in range(len(states))) + ")"
             for _ in range(max(1, int(limit or 1))):
                 claimed: Optional[Dict[str, Any]] = None
                 if self.db_type == "sqlite":
