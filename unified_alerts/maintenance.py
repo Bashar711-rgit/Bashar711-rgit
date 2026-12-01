@@ -80,6 +80,38 @@ async def purge_stale_queue_rows(
         return 0
 
 
+async def purge_alert_delivery_retention(
+    db: Any,
+    *,
+    days: Optional[int] = None,
+    counter: str = "delivery_retention_purged",
+) -> int:
+    """v17.5 (مواصفة §6): احتفاظ الإيصالات — حذف alert_deliveries ومسح
+    spec_json الأقدم من ALERT_DELIVERY_RETENTION_DAYS (افتراضي 14) دون
+    حذف صف التنبيه نفسه. خلف ALERT_RECEIPTS_ENABLED، فشل-آمن."""
+    if db is None:
+        return 0
+    try:
+        from config import CFG
+
+        if not getattr(CFG, "ALERT_RECEIPTS_ENABLED", False):
+            return 0
+        if days is None:
+            days = int(getattr(CFG, "ALERT_DELIVERY_RETENTION_DAYS", 14) or 14)
+        deleted = await db.purge_alert_delivery_retention(days=days)
+        deleted = int(deleted or 0)
+        if deleted:
+            get_unified_stats().inc(counter, deleted)
+            logger.info(
+                f"unified_alerts.maintenance: delivery retention purged {deleted} "
+                f"rows (older than {days}d) — alert rows kept"
+            )
+        return deleted
+    except Exception as e:
+        logger.debug(f"purge_alert_delivery_retention failed (fail-safe): {type(e).__name__}: {e}")
+        return 0
+
+
 async def run_startup_maintenance(db: Any) -> Dict[str, Any]:
     """صيانة الإقلاع — تُستدعى مرة واحدة من main.py بعد تهيئة DB.
 
@@ -98,6 +130,11 @@ async def run_startup_maintenance(db: Any) -> Dict[str, Any]:
             )
     except Exception as e:
         logger.debug(f"startup maintenance skipped: {type(e).__name__}: {e}")
+    # ══ v17.5 (مواصفة §6): احتفاظ الإيصالات عند الإقلاع ══
+    try:
+        summary["delivery_retention_purged"] = await purge_alert_delivery_retention(db)
+    except Exception as e:
+        logger.debug(f"delivery retention (startup) skipped: {type(e).__name__}: {e}")
     # ══ v12.1.0: استرداد in-flight من انهيار سابق — قبل أول pop ══
     try:
         recovered = await recover_inflight_events(db)

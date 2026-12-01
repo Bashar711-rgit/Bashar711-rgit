@@ -415,6 +415,7 @@ class EnhancedDatabase:
             await self._migrate_sender_intel()
             await self._migrate_sources_extra()
             await self._migrate_alert_context()
+            await self._migrate_alert_delivery()
             await self._migrate_sender_account_hashes()
             await self._migrate_sender_access()
             await self._migrate_intel_entities()
@@ -1272,6 +1273,140 @@ class EnhancedDatabase:
             logger.info(
                 f"Database migration v17.3: alerts full per-alert button data "
                 f"(+{added} columns)"
+            )
+
+    _ALERT_DELIVERY_COLUMNS = [
+        # v17.5 (مواصفة المالك §6): حالة التسليم لكل تنبيه — إضافية قابلة
+        # للـNULL، صالحة على المحركين. قيم delivery_state:
+        # PLANNED/SENDING/DELIVERED_FULL/DELIVERED_PARTIAL/HELD_NO_BOT/
+        # RETRY_WAIT/FAILED_FINAL.
+        ("delivery_state", "TEXT"),
+        ("final_transport", "TEXT"),
+        ("buttons_delivered", "INTEGER"),
+        ("bot_message_id", "BIGINT"),
+        ("spec_json", "TEXT"),
+        ("delivery_attempts", "INTEGER"),
+        ("last_error_class", "TEXT"),
+        ("lease_until", "DOUBLE PRECISION"),
+        ("next_attempt_at", "DOUBLE PRECISION"),
+    ]
+
+    _SOURCES_DELIVERY_COLUMNS = [
+        # v17.5 (مواصفة المالك §6): بروفايل المحادثة على sources — ملاحظة:
+        # chat_username موحّد مع العمود الموجود username (لا تكرار عمود).
+        ("invite_link", "TEXT"),
+        ("invite_checked_at", "DOUBLE PRECISION"),
+        ("is_public", "INTEGER"),
+    ]
+
+    async def _migrate_alert_delivery(self) -> None:
+        """v17.5 (مواصفة المالك §6): هجرة تسليم التنبيهات — idempotent
+        على المحركين، إضافية فقط (لا حذف ولا تغيير دلالات)."""
+        # 1) أعمدة alerts
+        existing: set = set()
+        if self.db_type == "postgresql":
+            rows = await self._fetchall(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = ?",
+                ("alerts",),
+            )
+            existing = {r["column_name"] for r in rows}
+        else:
+            rows = await self._fetchall("PRAGMA table_info(alerts)", ())
+            existing = {r["name"] for r in rows}
+        added = 0
+        for name, decl in self._ALERT_DELIVERY_COLUMNS:
+            if name in existing:
+                continue
+            try:
+                if self.db_type == "postgresql":
+                    await self._execute(
+                        f"ALTER TABLE alerts ADD COLUMN IF NOT EXISTS {name} {decl}"
+                    )
+                else:
+                    sqlite_decl = decl.replace("DOUBLE PRECISION", "REAL")
+                    await self._execute(f"ALTER TABLE alerts ADD COLUMN {name} {sqlite_decl}")
+                added += 1
+            except Exception as e:
+                logger.warning(
+                    f"alerts delivery migration: alerts.{name} skipped: "
+                    f"{type(e).__name__}: {str(e)[:120]}"
+                )
+        # 2) جدول alert_deliveries (سجل محاولات التسليم لكل تنبيه)
+        try:
+            await self._execute(
+                "CREATE TABLE IF NOT EXISTS alert_deliveries ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "message_hash TEXT NOT NULL, "
+                "attempt_no INTEGER NOT NULL DEFAULT 1, "
+                "transport TEXT DEFAULT '', "
+                "tier TEXT DEFAULT '', "
+                "started_at DOUBLE PRECISION, "
+                "finished_at DOUBLE PRECISION, "
+                "status TEXT DEFAULT '', "
+                "error_class TEXT DEFAULT '', "
+                "error_text TEXT DEFAULT '', "
+                "bot_message_id BIGINT DEFAULT 0, "
+                "planned_keyboard TEXT DEFAULT '', "
+                "delivered_keyboard TEXT DEFAULT '', "
+                "sender_button_state TEXT DEFAULT '', "
+                "group_button_state TEXT DEFAULT '', "
+                "view_button_state TEXT DEFAULT '', "
+                "name_clickable INTEGER DEFAULT 0, "
+                "degraded INTEGER DEFAULT 0, "
+                "repair_state TEXT DEFAULT '')"
+            )
+        except Exception as e:
+            logger.warning(
+                f"alert_deliveries table skipped: {type(e).__name__}: {str(e)[:120]}"
+            )
+        # 3) أعمدة sources (بروفيل المحادثة)
+        src_existing: set = set()
+        if self.db_type == "postgresql":
+            rows = await self._fetchall(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = ?",
+                ("sources",),
+            )
+            src_existing = {r["column_name"] for r in rows}
+        else:
+            rows = await self._fetchall("PRAGMA table_info(sources)", ())
+            src_existing = {r["name"] for r in rows}
+        for name, decl in self._SOURCES_DELIVERY_COLUMNS:
+            if name in src_existing:
+                continue
+            try:
+                if self.db_type == "postgresql":
+                    await self._execute(
+                        f"ALTER TABLE sources ADD COLUMN IF NOT EXISTS {name} {decl}"
+                    )
+                else:
+                    sqlite_decl = decl.replace("DOUBLE PRECISION", "REAL")
+                    await self._execute(f"ALTER TABLE sources ADD COLUMN {name} {sqlite_decl}")
+                added += 1
+            except Exception as e:
+                logger.warning(
+                    f"sources delivery migration: sources.{name} skipped: "
+                    f"{type(e).__name__}: {str(e)[:120]}"
+                )
+        # 4) الفهارس (مواصفة §6)
+        for stmt in (
+            "CREATE INDEX IF NOT EXISTS idx_alert_deliveries_hash_attempt "
+            "ON alert_deliveries (message_hash, attempt_no)",
+            "CREATE INDEX IF NOT EXISTS idx_alert_deliveries_started "
+            "ON alert_deliveries (started_at)",
+            "CREATE INDEX IF NOT EXISTS idx_alerts_delivery_state "
+            "ON alerts (delivery_state, next_attempt_at)",
+        ):
+            try:
+                await self._execute(stmt)
+            except Exception as e:
+                logger.debug(f"delivery index skipped: {type(e).__name__}: {str(e)[:120]}")
+        await self._commit()
+        if added:
+            logger.info(
+                f"Database migration v17.5: alert delivery receipts "
+                f"(+{added} columns, alert_deliveries table, indexes)"
             )
 
     _SOURCES_EXTRA_COLUMNS = [
@@ -3860,7 +3995,10 @@ class EnhancedDatabase:
             ))
         return True
 
-    async def add_alert_immediate(self, rec: AlertRecord) -> bool:
+    async def add_alert_immediate(self, rec: AlertRecord, *, bot_message_id: Optional[int] = None,
+                                  buttons_delivered: Optional[int] = None,
+                                  delivery_state: str = "DELIVERED_FULL",
+                                  final_transport: str = "bot_api") -> bool:
         try:
             async with self._stats_lock:
                 self.stats["alerts_sent"] += 1
@@ -3936,6 +4074,59 @@ class EnhancedDatabase:
                     _gus().inc("receipts_immediate")
                 except Exception:
                     pass
+                if getattr(CFG, "ALERT_RECEIPTS_ENABLED", False):
+                    await self._stamp_delivery_fields(
+                        rec.message_hash, delivery_state=delivery_state,
+                        final_transport=final_transport,
+                        bot_message_id=bot_message_id,
+                        buttons_delivered=buttons_delivered,
+                    )
+            elif getattr(CFG, "ALERT_RECEIPTS_ENABLED", False):
+                # v17.5: الصف موجود مسبقاً — إما صف PLANNED أُدرج قبل الإرسال
+                # (نحن الآن نسلّمه فعلاً) أو مكرر قديم سُلّم سابقاً.
+                # PLANNED/SENDING/... → إنهاء التسليم + عدّ المرسل مرة واحدة
+                # (نفس دلالات المسار القديم حرفياً: bump واحد لكل تنبيه مُسلّم).
+                try:
+                    row = await self._fetchone(
+                        "SELECT delivery_state FROM alerts WHERE message_hash = ?",
+                        (rec.message_hash,),
+                    )
+                    state = (row or {}).get("delivery_state") or ""
+                    if state in ("", "PLANNED", "SENDING", "RETRY_WAIT", "HELD_NO_BOT", "FAILED_FINAL"):
+                        try:
+                            sid = int(rec.sender_id or 0)
+                            ts = float(rec.timestamp or time.time())
+                            if self.db_type == "sqlite":
+                                await self._execute(
+                                    "UPDATE sender_stats "
+                                    "SET alerts_sent = alerts_sent + 1, last_alert_time = ? "
+                                    "WHERE sender_id = ?",
+                                    (ts, sid),
+                                )
+                            else:
+                                await self._pool.execute(
+                                    "UPDATE sender_stats "
+                                    "SET alerts_sent = alerts_sent + 1, last_alert_time = $1 "
+                                    "WHERE sender_id = $2",
+                                    ts, sid,
+                                )
+                        except Exception as ss_err:
+                            logger.debug(f"add_alert_immediate sender_stats (planned-finalize) skipped: {type(ss_err).__name__}")
+                        self._invalidate_can_send_alert(int(rec.sender_id or 0))
+                        try:
+                            from unified_alerts.stats import get_unified_stats as _gus
+                            _gus().inc("receipts_immediate")
+                        except Exception:
+                            pass
+                        await self._stamp_delivery_fields(
+                            rec.message_hash, delivery_state=delivery_state,
+                            final_transport=final_transport,
+                            bot_message_id=bot_message_id,
+                            buttons_delivered=buttons_delivered,
+                        )
+                    # غير ذلك: مكرر سُلّم فعلاً — لا شيء (السلوك القديم).
+                except Exception as fin_err:
+                    logger.debug(f"planned-finalize skipped: {type(fin_err).__name__}")
             await self._commit()
             return bool(changed)
         except Exception as e:
@@ -3945,6 +4136,337 @@ class EnhancedDatabase:
             except Exception:
                 pass
             return False
+
+    # ══ v17.5 (مواصفة المالك §6): إيصالات التسليم — إضافية، المحركان ══
+
+    async def _stamp_delivery_fields(
+        self,
+        msg_hash: str,
+        *,
+        delivery_state: str,
+        final_transport: str,
+        bot_message_id: Optional[int] = None,
+        buttons_delivered: Optional[int] = None,
+        error_class: Optional[str] = None,
+    ) -> None:
+        """كتابة القيم الفعلية على أعمدة التسليم — بلا COALESCE (مواصفة §6:
+        القيمة الفعلية تُكتب حتى يمكن المسح لاحقاً)."""
+        try:
+            if self.db_type == "sqlite":
+                await self._execute(
+                    "UPDATE alerts SET delivery_state = ?, final_transport = ?, "
+                    "bot_message_id = ?, buttons_delivered = ?, last_error_class = ?, "
+                    "lease_until = NULL, next_attempt_at = NULL "
+                    "WHERE message_hash = ?",
+                    (
+                        delivery_state or None,
+                        final_transport or None,
+                        int(bot_message_id) if bot_message_id else None,
+                        int(buttons_delivered) if buttons_delivered is not None else None,
+                        error_class or None,
+                        msg_hash,
+                    ),
+                )
+            else:
+                await self._pool.execute(
+                    "UPDATE alerts SET delivery_state = $1, final_transport = $2, "
+                    "bot_message_id = $3, buttons_delivered = $4, last_error_class = $5, "
+                    "lease_until = NULL, next_attempt_at = NULL "
+                    "WHERE message_hash = $6",
+                    delivery_state or None,
+                    final_transport or None,
+                    int(bot_message_id) if bot_message_id else None,
+                    int(buttons_delivered) if buttons_delivered is not None else None,
+                    error_class or None,
+                    msg_hash,
+                )
+        except Exception as e:
+            logger.debug(f"_stamp_delivery_fields skipped: {type(e).__name__}: {str(e)[:120]}")
+
+    async def insert_alert_planned(self, rec: AlertRecord, spec_json: Optional[str] = None) -> bool:
+        """v17.5 (مواصفة §6): إدراج صف التنبيه قبل الإرسال بحالة PLANNED
+        كي يوجد صف لكل تنبيه فاشل. INSERT OR IGNORE على message_hash —
+        يُتجاهل بهدوء إن وُجد الصف (مكرر/إعادة). لا يمس sender_stats —
+        عدّ المرسل يحدث عند التسليم الفعلي فقط (نفس دلالات القديم)."""
+        try:
+            params = (
+                rec.message_hash, rec.chat_id, rec.sender_id, rec.account_name,
+                rec.keyword, rec.alert_text, rec.timestamp, rec.decision,
+                rec.confidence, (rec.reasons or "")[:500], rec.intent_verb,
+                rec.academic_object, rec.negation_detected, rec.advert_score,
+                (rec.contact_method or "")[:20],
+                (rec.sender_username or "")[:255],
+                (rec.sender_display or "")[:255],
+                (rec.sender_contact_url or "")[:500],
+                int(rec.message_id or 0),
+                (rec.msg_link or "")[:500],
+                (rec.group_link or "")[:500],
+                (rec.chat_username or "")[:255],
+                int(rec.topic_id or 0),
+                (rec.buttons_json or "")[:2000],
+                spec_json or None,
+                "PLANNED",
+            )
+            changed = 0
+            if self.db_type == "sqlite":
+                cursor = await self._execute(
+                    "INSERT OR IGNORE INTO alerts "
+                    "(message_hash, chat_id, sender_id, account_name, keyword, alert_text, timestamp, "
+                    " decision, confidence, reasons, intent_verb, academic_object, negation_detected, advert_score, "
+                    " contact_method, sender_username, sender_display, sender_contact_url, message_id, "
+                    " msg_link, group_link, chat_username, topic_id, buttons_json, spec_json, delivery_state) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params,
+                )
+                changed = cursor.rowcount or 0
+            else:
+                result = await self._pool.execute(
+                    "INSERT INTO alerts "
+                    "(message_hash, chat_id, sender_id, account_name, keyword, alert_text, timestamp, "
+                    " decision, confidence, reasons, intent_verb, academic_object, negation_detected, advert_score, "
+                    " contact_method, sender_username, sender_display, sender_contact_url, message_id, "
+                    " msg_link, group_link, chat_username, topic_id, buttons_json, spec_json, delivery_state) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, "
+                    "$16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26) "
+                    "ON CONFLICT (message_hash) DO NOTHING",
+                    *params,
+                )
+                try:
+                    parts = str(result).split()
+                    changed = int(parts[-1]) if parts and parts[-1].isdigit() else 0
+                except Exception:
+                    changed = 0
+            await self._commit()
+            return bool(changed)
+        except Exception as e:
+            logger.debug(f"insert_alert_planned skipped: {type(e).__name__}: {str(e)[:120]}")
+            return False
+
+    async def record_delivery_attempt(
+        self,
+        message_hash: str,
+        *,
+        attempt_no: int = 1,
+        transport: str = "",
+        tier: str = "",
+        started_at: Optional[float] = None,
+        finished_at: Optional[float] = None,
+        status: str = "",
+        error_class: str = "",
+        error_text: str = "",
+        bot_message_id: int = 0,
+        planned_keyboard: str = "",
+        delivered_keyboard: str = "",
+        sender_button_state: str = "",
+        group_button_state: str = "",
+        view_button_state: str = "",
+        name_clickable: bool = False,
+        degraded: bool = False,
+        repair_state: str = "",
+    ) -> bool:
+        """v17.5 (مواصفة §6): سجل محاولة تسليم واحدة في alert_deliveries."""
+        try:
+            params = (
+                message_hash, int(max(1, attempt_no or 1)), transport[:40], tier[:10],
+                started_at, finished_at, status[:30], error_class[:40],
+                (error_text or "")[:500], int(bot_message_id or 0),
+                (planned_keyboard or "")[:2000], (delivered_keyboard or "")[:2000],
+                sender_button_state[:30], group_button_state[:30], view_button_state[:30],
+                1 if name_clickable else 0, 1 if degraded else 0, repair_state[:30],
+            )
+            if self.db_type == "sqlite":
+                await self._execute(
+                    "INSERT INTO alert_deliveries "
+                    "(message_hash, attempt_no, transport, tier, started_at, finished_at, status, "
+                    " error_class, error_text, bot_message_id, planned_keyboard, delivered_keyboard, "
+                    " sender_button_state, group_button_state, view_button_state, name_clickable, "
+                    " degraded, repair_state) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params,
+                )
+            else:
+                await self._pool.execute(
+                    "INSERT INTO alert_deliveries "
+                    "(message_hash, attempt_no, transport, tier, started_at, finished_at, status, "
+                    " error_class, error_text, bot_message_id, planned_keyboard, delivered_keyboard, "
+                    " sender_button_state, group_button_state, view_button_state, name_clickable, "
+                    " degraded, repair_state) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+                    *params,
+                )
+            await self._commit()
+            return True
+        except Exception as e:
+            logger.debug(f"record_delivery_attempt skipped: {type(e).__name__}: {str(e)[:120]}")
+            return False
+
+    async def finalize_alert_delivery(
+        self,
+        message_hash: str,
+        *,
+        delivery_state: str = "DELIVERED_FULL",
+        final_transport: str = "bot_api",
+        bot_message_id: Optional[int] = None,
+        buttons_delivered: Optional[int] = None,
+        last_error_class: Optional[str] = None,
+        attempts_delta: int = 0,
+    ) -> bool:
+        """v17.5 (مواصفة §6): إنهاء حالة التسليم بقيم فعلية (بلا COALESCE)
+        + تحرير القفل. يعيد True إن تغيّر صف فعلاً."""
+        try:
+            params = (
+                delivery_state or None,
+                final_transport or None,
+                int(bot_message_id) if bot_message_id else None,
+                int(buttons_delivered) if buttons_delivered is not None else None,
+                last_error_class or None,
+                int(max(0, attempts_delta or 0)),
+                message_hash,
+            )
+            if self.db_type == "sqlite":
+                cursor = await self._execute(
+                    "UPDATE alerts SET delivery_state = ?, final_transport = ?, "
+                    "bot_message_id = ?, buttons_delivered = ?, last_error_class = ?, "
+                    "lease_until = NULL, next_attempt_at = NULL, "
+                    "delivery_attempts = COALESCE(delivery_attempts, 0) + ? "
+                    "WHERE message_hash = ?",
+                    params,
+                )
+                changed = cursor.rowcount or 0
+            else:
+                result = await self._pool.execute(
+                    "UPDATE alerts SET delivery_state = $1, final_transport = $2, "
+                    "bot_message_id = $3, buttons_delivered = $4, last_error_class = $5, "
+                    "lease_until = NULL, next_attempt_at = NULL, "
+                    "delivery_attempts = COALESCE(delivery_attempts, 0) + $6 "
+                    "WHERE message_hash = $7",
+                    *params,
+                )
+                try:
+                    parts = str(result).split()
+                    changed = int(parts[-1]) if parts and parts[-1].isdigit() else 0
+                except Exception:
+                    changed = 0
+            await self._commit()
+            return bool(changed)
+        except Exception as e:
+            logger.debug(f"finalize_alert_delivery skipped: {type(e).__name__}: {str(e)[:120]}")
+            return False
+
+    async def get_alert_spec(self, msg_hash: str) -> Optional[Dict[str, Any]]:
+        """v17.5 (مواصفة §6): قراءة spec_json المحفوظ لتنبيه — None إن غاب."""
+        try:
+            row = await self._fetchone(
+                "SELECT spec_json FROM alerts WHERE message_hash = ?", (msg_hash,)
+            )
+            raw = (row or {}).get("spec_json")
+            if not raw:
+                return None
+            import json as _json
+            parsed = _json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception as e:
+            logger.debug(f"get_alert_spec skipped: {type(e).__name__}: {str(e)[:120]}")
+            return None
+
+    _OUTBOX_CLAIM_STATES = ("PLANNED", "RETRY_WAIT", "HELD_NO_BOT")
+
+    async def claim_alerts_for_delivery(self, *, limit: int = 1, lease_seconds: float = 60.0) -> List[Dict[str, Any]]:
+        """v17.5 (مواصفة §8): سحب ذرّي لصفوف الـoutbox بلا تعارض —
+        UPDATE ... WHERE (lease_until IS NULL OR lease_until<?) ثم لا
+        متابعة إلا إن كان rowcount==1 لكل صف. مفتاح منع التكرار: message_hash."""
+        out: List[Dict[str, Any]] = []
+        try:
+            now = time.time()
+            lease_until = now + max(10.0, float(lease_seconds or 60.0))
+            states = self._OUTBOX_CLAIM_STATES
+            state_clause = "delivery_state IN (?, ?, ?)"
+            pg_state_clause = "delivery_state IN ($2, $3, $4)"
+            for _ in range(max(1, int(limit or 1))):
+                claimed: Optional[Dict[str, Any]] = None
+                if self.db_type == "sqlite":
+                    row = await self._fetchone(
+                        "SELECT id FROM alerts WHERE " + state_clause +
+                        " AND (lease_until IS NULL OR lease_until < ?) "
+                        "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+                        "ORDER BY timestamp ASC LIMIT 1",
+                        (*states, now, now),
+                    )
+                    row_id = (row or {}).get("id")
+                    if row_id is None:
+                        break
+                    cursor = await self._execute(
+                        "UPDATE alerts SET delivery_state = 'SENDING', lease_until = ?, "
+                        "delivery_attempts = COALESCE(delivery_attempts, 0) + 1 "
+                        "WHERE id = ? AND " + state_clause +
+                        " AND (lease_until IS NULL OR lease_until < ?)",
+                        (lease_until, row_id, *states, now),
+                    )
+                    if not (cursor.rowcount or 0):
+                        continue  # سُحب من مسار آخر — لا متابعة
+                    claimed = await self._fetchone(
+                        "SELECT * FROM alerts WHERE id = ?", (row_id,)
+                    )
+                else:
+                    claimed = await self._pool.fetchrow(
+                        "UPDATE alerts SET delivery_state = 'SENDING', lease_until = $1, "
+                        "delivery_attempts = COALESCE(delivery_attempts, 0) + 1 "
+                        "WHERE id = (SELECT id FROM alerts WHERE " + pg_state_clause +
+                        " AND (lease_until IS NULL OR lease_until < $1) "
+                        "AND (next_attempt_at IS NULL OR next_attempt_at <= $5) "
+                        "ORDER BY timestamp ASC FOR UPDATE SKIP LOCKED LIMIT 1) "
+                        "RETURNING *",
+                        lease_until, *states, now,
+                    )
+                if claimed:
+                    out.append(dict(claimed))
+            return out
+        except Exception as e:
+            logger.debug(f"claim_alerts_for_delivery skipped: {type(e).__name__}: {str(e)[:120]}")
+            return out
+
+    async def list_alerts_for_repair(self, *, limit: int = 20) -> List[Dict[str, Any]]:
+        """v17.5 (مواصفة §5.7/§7): صفوف متدهورة قابلة للإصلاح (لها
+        bot_message_id) — DELIVERED_PARTIAL/FAILED_FINAL/HELD_NO_BOT."""
+        try:
+            return await self._fetchall(
+                "SELECT message_hash, delivery_state, final_transport, bot_message_id, "
+                "sender_username, sender_display, chat_username, topic_id, chat_id, "
+                "message_id, alert_text, timestamp, buttons_delivered, last_error_class "
+                "FROM alerts WHERE delivery_state IN ('DELIVERED_PARTIAL','FAILED_FINAL','HELD_NO_BOT') "
+                "AND bot_message_id IS NOT NULL AND bot_message_id > 0 "
+                "ORDER BY timestamp DESC LIMIT ?",
+                (max(1, int(limit or 20)),),
+            )
+        except Exception as e:
+            logger.debug(f"list_alerts_for_repair skipped: {type(e).__name__}: {str(e)[:120]}")
+            return []
+
+    async def purge_alert_delivery_retention(self, *, days: Optional[int] = None) -> int:
+        """v17.5 (مواصفة §6): احتفاظ — حذف alert_deliveries ومسح spec_json
+        الأقدم من ALERT_DELIVERY_RETENTION_DAYS دون حذف صف التنبيه نفسه."""
+        total = 0
+        try:
+            if days is None:
+                days = int(getattr(CFG, "ALERT_DELIVERY_RETENTION_DAYS", 14) or 14)
+            if int(days) <= 0:
+                return 0
+            cutoff = time.time() - int(days) * 86400
+            cur = await self._execute(
+                "DELETE FROM alert_deliveries WHERE COALESCE(started_at, finished_at, 0) < ?",
+                (cutoff,),
+            )
+            total += cur.rowcount or 0
+            cur = await self._execute(
+                "UPDATE alerts SET spec_json = NULL WHERE timestamp < ? AND spec_json IS NOT NULL",
+                (cutoff,),
+            )
+            total += cur.rowcount or 0
+            await self._commit()
+            return total
+        except Exception as e:
+            logger.debug(f"purge_alert_delivery_retention skipped: {type(e).__name__}: {str(e)[:120]}")
+            return total
 
     async def can_send_alert(self, sender_id: int) -> bool:
         try:
@@ -4029,9 +4551,20 @@ class EnhancedDatabase:
             )
             out["messages_last_hour"] = int(row["cnt"]) if row else 0
 
-            row = await self._fetchone(
-                "SELECT COUNT(*) AS cnt FROM alerts WHERE timestamp > ?", (cutoff,)
-            )
+            # v17.5 (مواصفة §1): عدّاد «التنبيهات المُرسلة» لا يشمل صفوف
+            # PLANNED/SENDING/RETRY_WAIT/HELD_NO_BOT/FAILED_FINAL حين تعمل
+            # الإيصالات — الإدراج أصبح قبل الإرسال فلولا ذلك لتضخّم العدّاد.
+            if getattr(CFG, "ALERT_RECEIPTS_ENABLED", False):
+                row = await self._fetchone(
+                    "SELECT COUNT(*) AS cnt FROM alerts WHERE timestamp > ? AND "
+                    "(delivery_state IS NULL OR delivery_state IN "
+                    "('DELIVERED_FULL','DELIVERED_PARTIAL'))",
+                    (cutoff,),
+                )
+            else:
+                row = await self._fetchone(
+                    "SELECT COUNT(*) AS cnt FROM alerts WHERE timestamp > ?", (cutoff,)
+                )
             out["alerts_last_hour"] = int(row["cnt"]) if row else 0
 
             decision_rows = await self._fetchall(
