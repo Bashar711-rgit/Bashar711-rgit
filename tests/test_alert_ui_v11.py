@@ -420,7 +420,8 @@ class TestNameEntityHeal:
             formatting_entities=[object()],
             heal_pack=(pack_text, None),
         )
-        assert ok is True
+        # v17.5: send_buttons يعيد SendReceipt — truthiness متوافق §5.9
+        assert ok  # truthy: ok=True + message_id + اللوحة المسلّمة
         assert len(edits) == 1
         assert edits[0]["chat"] == TARGET
         assert edits[0]["message"] == 55
@@ -457,7 +458,8 @@ class TestNameEntityHeal:
             formatting_entities=[object()],
             heal_pack=("x", None),
         )
-        assert ok is True
+        # v17.5: SendReceipt truthy (§5.9) — لا is True بعد الإيصال
+        assert ok
         assert fake.edits == 0  # الاسم وصل قابلاً للنقر — لا edit إطلاقاً
 
     @pytest.mark.asyncio
@@ -480,4 +482,5 @@ class TestNameEntityHeal:
             formatting_entities=[object()],
             heal_pack=("👤: هناء\n\nنص", None),
         )
-        assert ok is True  # الإصلاح ميزة — فشله لا يكسر الإرسال
+        # v17.5: SendReceipt truthy (§5.9) — الإصلاح ميزة، فشله لا يكسر الإرسال
+        assert ok

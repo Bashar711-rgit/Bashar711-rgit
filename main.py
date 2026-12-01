@@ -1263,6 +1263,105 @@ class EnhancedTelegramBot:
     #      الكاملة (حداثة ≤10s مقبولة لتشخيصات، وفشل الحلقة لا يُسقطها).
     #
 
+    async def _alert_delivery_health_cached(self) -> Dict[str, Any]:
+        """v17.5 (الحزمة و — مواصفة §8): قسم alert_delivery لـ /health/full.
+
+        بكاش 30 ث — نسب آخر ساعة و24 ساعة + حالة الـoutbox (العمق وعمر
+        الأقدم) + حالة عضوية البوت + لافتة الأزمات (نسبة FULL دون 95%
+        خلال 15 دقيقة بعد 20 تنبيهاً على الأقل / فقدان العضوية / عمر أقدم
+        عنصر فوق ضعف الإمهال) — اللافتة تُسجَّل WARN مرة لكل دورة كاش.
+        فشل-آمن: أي خلل → قسم متاح=False.
+        """
+        now = time.time()
+        cached = getattr(self, "_alert_delivery_health_cache", None)
+        if cached and now - cached[0] < 30:
+            return cached[1]
+        section: Dict[str, Any] = {
+            "enabled": bool(getattr(CFG, "ALERT_RECEIPTS_ENABLED", False)),
+        }
+        try:
+            db = getattr(self, "db", None)
+            if db is None or not getattr(db, "is_connected", False):
+                section["available"] = False
+            else:
+                from alert_delivery import (
+                    STATE_DELIVERED_FULL as _FULL,
+                    STATE_FAILED_FINAL as _FAILED,
+                    STATE_HELD_NO_BOT as _HELD,
+                    STATE_PLANNED as _PLANNED,
+                    STATE_RETRY_WAIT as _RETRY,
+                )
+                now_ts = time.time()
+                out_states = (_PLANNED, "SENDING", _RETRY, _HELD)
+
+                async def _one(sql: str, params: tuple = ()) -> Any:
+                    try:
+                        return await db._fetchone(sql, params)
+                    except Exception:
+                        return None
+
+                depth_r = await _one(
+                    "SELECT COUNT(*) AS c FROM alerts WHERE delivery_state IN (?,?,?,?)",
+                    out_states)
+                oldest_r = await _one(
+                    "SELECT MIN(timestamp) AS t FROM alerts WHERE delivery_state IN (?,?,?,?)",
+                    out_states)
+                for label, cutoff in (("last_hour", now_ts - 3600), ("last_24h", now_ts - 86400)):
+                    full_r = await _one(
+                        "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state = ?",
+                        (cutoff, _FULL))
+                    any_r = await _one(
+                        "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state IS NOT NULL",
+                        (cutoff,))
+                    full_n = int((full_r or {}).get("c") or 0)
+                    any_n = int((any_r or {}).get("c") or 0)
+                    section[label] = {
+                        "full": full_n, "total": any_n,
+                        "full_rate": (round(full_n / any_n * 100.0, 2) if any_n else None),
+                    }
+                f15_r = await _one(
+                    "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state = ?",
+                    (now_ts - 900, _FULL))
+                a15_r = await _one(
+                    "SELECT COUNT(*) AS c FROM alerts WHERE timestamp > ? AND delivery_state IS NOT NULL",
+                    (now_ts - 900,))
+                f15n = int((f15_r or {}).get("c") or 0)
+                a15n = int((a15_r or {}).get("c") or 0)
+                oldest_ts = float((oldest_r or {}).get("t") or 0.0) or None
+                hold_s = max(30, int(getattr(CFG, "ALERT_BOT_HOLD_SECONDS", 180) or 180))
+                membership_lost = bool(
+                    getattr(self, "alert_bot", None) is not None
+                    and getattr(self.alert_bot, "membership_ok", None) is False)
+                banner: Dict[str, Any] = {"show": False, "reasons": []}
+                if a15n >= 20 and (f15n / a15n) < 0.95:
+                    banner["show"] = True
+                    banner["reasons"].append(
+                        f"full_rate_15m={round(f15n / a15n * 100, 1)}%<95%")
+                if membership_lost:
+                    banner["show"] = True
+                    banner["reasons"].append("membership_lost")
+                if oldest_ts and (now_ts - oldest_ts) > 2 * hold_s:
+                    banner["show"] = True
+                    banner["reasons"].append(
+                        f"outbox_oldest_age>{int(2 * hold_s)}s")
+                section["outbox"] = {
+                    "depth": int((depth_r or {}).get("c") or 0),
+                    "oldest_age_s": (round(now_ts - oldest_ts, 1) if oldest_ts else None),
+                }
+                section["membership_ok"] = (
+                    getattr(self, "alert_bot", None) is not None
+                    and getattr(self.alert_bot, "membership_ok", None))
+                section["banner"] = banner
+                if banner["show"]:
+                    logger.warning(
+                        f"[ALERT-DELIVERY] banner: {','.join(banner['reasons'])}")
+                section["available"] = True
+        except Exception as e:
+            section["available"] = False
+            section["error"] = type(e).__name__
+        self._alert_delivery_health_cache = (now, section)
+        return section
+
     async def _build_full_payload(self) -> Dict[str, Any]:
         """بناء حمولة /health/full كاملة — تُستدعى من حلقة اللقطة (كل 10s).
 
@@ -1307,6 +1406,10 @@ class EnhancedTelegramBot:
                 self.alert_bot.status_snapshot()
                 if getattr(self, "alert_bot", None) is not None else None
             ),
+            # ══ v17.5 (الحزمة و — مواصفة §8): قسم alert_delivery ══
+            # بكاش 30 ث — بلا استعلام ثقيل لكل طلب (اللقطة كل 10s، القسم
+            # يُحسب كل 30s فقط).
+            "alert_delivery": await self._alert_delivery_health_cached(),
             # v14.6.1: حقل db_down صريح — المستهلكون (لوحات/سكربتات) يقرؤونه
             # من اللقطة بدل استنتاج من كود HTTP.
             "db_down": bool(db_down),
@@ -1771,6 +1874,132 @@ class EnhancedTelegramBot:
                 break
             except Exception as e:
                 logger.debug(f"periodic queue purge skipped (fail-safe): {type(e).__name__}: {e}")
+            await asyncio.sleep(interval)
+
+    async def _alert_outbox_loop(self) -> None:
+        """══ v17.5 (مواصفة §5.8 — الحزمة ج): عامل الـoutbox ═══
+
+        يعمل حصراً خلف ALERT_DELIVERY_V2=on. يسحب صفوف PLANNED/RETRY_WAIT/
+        HELD_NO_BOT بqفل ذرّي (claim_alerts_for_delivery — rowcount==1
+        حصراً) ويسلّمها عبر deliver_alert:
+
+        * HELD_NO_BOT: فحص عضوية البوت أولاً — عاد البوت → تسليم بأزرار
+          كاملة؛ انتهى الإمهال وما زال غائباً → FAILED_FINAL بسبب مقروء
+          آلياً (قابل للإصلاح من اللوحة — لا تنبيه مفقوداً).
+        * PLANNED: عالق بعد انهيار بين الإدراج والتسجيل — إعادة تسليم
+          عبر deliver_alert بعد عمر الأمان ALERT_OUTBOX_PLANNED_GRACE_S
+          (حماية من الازدواج: قد تكون الرسالة وصلت فعلاً — dedup على
+          message_hash يمنع التسجيل المزدوج).
+        فشل-آمن: أي خلل → محاولة لاحقة.
+        """
+        try:
+            interval = max(5, int(getattr(CFG, "ALERT_OUTBOX_POLL_SECONDS", 10) or 10))
+        except Exception:
+            interval = 10
+        grace = max(30, int(getattr(CFG, "ALERT_OUTBOX_PLANNED_GRACE_S", 120) or 120))
+        batch = max(1, int(getattr(CFG, "ALERT_OUTBOX_BATCH_LIMIT", 10) or 10))
+        await asyncio.sleep(min(interval, 15))
+        while self.is_running:
+            try:
+                alert_bot = getattr(self, "alert_bot", None)
+                rows = await self.db.claim_alerts_for_delivery(
+                    limit=batch, lease_seconds=max(60, interval * 6))
+                from alert_delivery import (
+                    deliver_alert as _da,
+                    finalize_receipt as _fr,
+                    STATE_HELD_NO_BOT as _ST_HELD,
+                    STATE_PLANNED as _ST_PLANNED,
+                )
+                for row in rows:
+                    try:
+                        msg_hash = str(row.get("message_hash") or "")
+                        if not msg_hash:
+                            continue
+                        state = str(row.get("delivery_state") or "")
+                        bot_ok = bool(alert_bot and getattr(alert_bot, "enabled", False)
+                                      and getattr(alert_bot, "membership_ok", None) is not False)
+                        if state == _ST_HELD and not bot_ok:
+                            # البوت ما زال غائباً — إن انتهى الإمهال → فشل نهائي صادق
+                            held_at = float(row.get("timestamp") or 0)
+                            hold_s = max(30, int(getattr(CFG, "ALERT_BOT_HOLD_SECONDS", 180) or 180))
+                            if time.time() - held_at > hold_s:
+                                await self.db.finalize_alert_delivery(
+                                    msg_hash, delivery_state="FAILED_FINAL",
+                                    final_transport="none",
+                                    last_error_class="HOLD_EXPIRED_NO_BOT")
+                                logger.warning(
+                                    f"[DELIVERY] hash={msg_hash} state=FAILED_FINAL "
+                                    f"err=HOLD_EXPIRED_NO_BOT (resendable from dashboard)")
+                            continue
+                        spec_raw = await self.db.get_alert_spec(msg_hash)
+                        if not spec_raw:
+                            from alert_plan import AlertSpec as _AS
+                            spec_raw = _AS.from_json(None)
+                        if spec_raw is None:
+                            from alert_plan import AlertSpec as _AS
+                            spec_raw = _AS(message_hash=msg_hash)
+                        if state == _ST_PLANNED and time.time() - float(row.get("timestamp") or 0) < grace:
+                            # ضمن عمر الأمان — المسار المتزامن قد يكون ما زال حياً
+                            await self.db.finalize_alert_delivery(
+                                msg_hash, delivery_state="PLANNED",
+                                final_transport=None,
+                                last_error_class=row.get("last_error_class") or None)
+                            continue
+                        receipt = await _da(
+                            spec_raw,
+                            alert_bot=alert_bot,
+                            data=dict(row),
+                            analysis=None,
+                            send_kwargs=dict(
+                                msg_link=row.get("msg_link") or None,
+                                group_link=row.get("group_link") or None,
+                                chat_username=row.get("chat_username") or None,
+                                sender_username=row.get("sender_username") or None,
+                            ),
+                            db=self.db,
+                            account_name="outbox",
+                        )
+                        if receipt.ok:
+                            await self.db.finalize_alert_delivery(
+                                msg_hash,
+                                delivery_state="DELIVERED_FULL",
+                                final_transport=receipt.transport,
+                                bot_message_id=receipt.bot_message_id,
+                                buttons_delivered=receipt.buttons_delivered,
+                            )
+                        elif receipt.state != _ST_HELD:
+                            await _fr(receipt, db=self.db, message_hash=msg_hash)
+                    except Exception as row_err:
+                        logger.debug(f"outbox row skipped: {type(row_err).__name__}: {str(row_err)[:120]}")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"alert outbox loop error (fail-safe): {type(e).__name__}: {e}")
+            await asyncio.sleep(interval)
+
+    async def _membership_canary_loop(self) -> None:
+        """══ v17.5 (مواصفة §8 — كاناري العضوية) ═══
+
+        كل 60 ثانية: getChatMember للبوت (الحالة وصلاحية النشر) — بلا
+        رسائل اختبار. خلف ALERT_MEMBERSHIP_CANARY (افتراضي true).
+        النتيجة تحدث membership_ok في AlertBot (نفس حالة الفحص الاستباقي).
+        """
+        interval = max(30, int(os.getenv("ALERT_MEMBERSHIP_CANARY_INTERVAL_S", "60") or 60))
+        await asyncio.sleep(min(interval, 20))
+        while self.is_running:
+            try:
+                alert_bot = getattr(self, "alert_bot", None)
+                if alert_bot is not None and getattr(alert_bot, "enabled", False):
+                    ok = await alert_bot.check_membership()
+                    from unified_alerts.stats import get_unified_stats as _gus
+                    _gus().inc("membership_canary_ok" if ok else "membership_canary_lost")
+                    if not ok:
+                        logger.warning(
+                            "[ALERT] membership canary: bot NOT member — heal triggered")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"membership canary error (fail-safe): {type(e).__name__}: {e}")
             await asyncio.sleep(interval)
 
     async def _dedup_cleanup_loop(self) -> None:
@@ -2845,6 +3074,14 @@ class EnhancedTelegramBot:
         # v10.4: warm the group-entity caches right after boot so the first
         # alerts skip the cold get_entity round-trip (bounded, fire-safe).
         self._track_task(self._warmup_chat_caches(), "chat_cache_warmup")
+        # ══ v17.5 (حزمة ج §5.8 + كاناري §8): عامل الـoutbox خلف
+        # ALERT_DELIVERY_V2=on حصراً — shadow/off يتركان المسار القديم
+        # بلا أي عامل جديد. كاناري العضوية كل 60 ث خلف علمه.
+        if str(getattr(CFG, "ALERT_DELIVERY_V2", "off") or "off").strip().lower() == "on":
+            self._outbox_task = self._track_task(self._alert_outbox_loop(), "alert_outbox")
+        if getattr(CFG, "ALERT_MEMBERSHIP_CANARY", False) and getattr(self, "alert_bot", None) is not None:
+            self._canary_task = self._track_task(
+                self._membership_canary_loop(), "membership_canary")
 
         # v14.2.1 + v14.6.1: من هذه اللحظة /health يتحول من "starting" إلى
         # liveness 200 (عبر اللقطة المشتركة للخيط المستقل) — حالة DB تظهر

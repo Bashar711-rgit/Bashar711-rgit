@@ -43,6 +43,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+import json
+
+from dataclasses import dataclass
+
 from loguru import logger
 from telethon import TelegramClient, events
 from telethon.errors import RPCError
@@ -118,6 +122,41 @@ def _mk_row(buttons: List[Any]) -> Any:
     if _MODERN_TL:
         return KeyboardInlineButtonRow(buttons=buttons)
     return KeyboardButtonRow(buttons)  # type: ignore[name-defined]  # noqa: F821
+
+
+def _markup_json(rows: Any) -> str:
+    """تسلسل اللوحة المسلّمة فعلاً إلى JSON للإيصال (فشل-آمن)."""
+    try:
+        clean = []
+        for row in (rows or []):
+            r = []
+            for b in (row or []):
+                item = {}
+                if isinstance(b, dict):
+                    item = {"text": str(b.get("text") or "")[:64],
+                            "url": str(b.get("url") or "")[:512]}
+                else:
+                    item = {"text": str(getattr(b, "text", "") or "")[:64],
+                            "url": str(getattr(b, "url", "") or "")[:512]}
+                r.append(item)
+            if r:
+                clean.append(r)
+        return json.dumps(clean, ensure_ascii=False, separators=(",", ":"))[:2000]
+    except Exception:
+        return ""
+
+
+@dataclass(slots=True)
+class SendReceipt:
+    """v17.5 (مواصفة §5.9): إيصال إرسال — message_id + اللوحة المسلّمة
+    فعلاً بدل bool. التوافق الخلفي: __bool__ مطابق للسلوك القديم، فكل
+    استدعاء يقارن بالصدق يعمل كما كان."""
+    ok: bool = False
+    message_id: int = 0
+    markup_json: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.ok)
 
 
 class AlertBotClient:
@@ -433,10 +472,13 @@ class AlertBotClient:
         target: Any = None,
         formatting_entities: Optional[List[Any]] = None,
         heal_pack: Optional[Tuple[str, Optional[List[Any]]]] = None,
-    ) -> bool:
-        """يرسل HTML + أزراراً حقيقية عبر عميل البوت. False = سلّم المسار
+    ) -> "SendReceipt":
+        """يرسل HTML + أزراراً حقيقية عبر عميل البوت. قيمة صادقة = سلّم المسار
         التالي (حسابات المستخدمين). خطأ زر → إعادة بدون أزرار (النص بروابطه
         يبقى) قبل الاستسلام.
+
+        v17.5 (مواصفة §5.9): يعيد SendReceipt (message_id + اللوحة المسلّمة)
+        بدل bool — truthiness متوافق، فالمستدعيات القائمة تعمل كما هي.
 
         v11.3: heal_pack=(نص, كيانات) — إن أُسقط كيان رابط الاسم
         (tg://user?id) من الخادم لأن البوت لا يعرف المرسل، يُعدّل التنبيه
@@ -463,7 +505,8 @@ class AlertBotClient:
             # text_link عند موضع الاسم = الاسم وصل نصاً عادياً → إصلاح فوري.
             if heal_pack is not None:
                 await self._heal_name_entity(chat, sent, markup, heal_pack)
-            return True
+            return SendReceipt(ok=True, message_id=int(getattr(sent, "id", 0) or 0),
+                               markup_json=_markup_json(buttons))
         except RPCError as e:
             msg = (getattr(e, "message", "") or type(e).__name__).upper()
             if any(code in msg for code in _BUTTON_RETRY_ERRORS) and markup is not None:
@@ -497,7 +540,9 @@ class AlertBotClient:
                                 chat, text_html, parse_mode="html",
                                 buttons=sanitized, link_preview=False
                             )
-                        return True
+                        return SendReceipt(ok=True,
+                                           message_id=0,
+                                           markup_json=_markup_json(rows))
                     except Exception:
                         pass  # اللوحة المصقولة رُفضت أيضاً → النص أدناه
                 metric_inc("user_buttons_dropped")
@@ -515,7 +560,7 @@ class AlertBotClient:
                         await self.client.send_message(
                             chat, text_html, parse_mode="html", buttons=None, link_preview=False
                         )
-                    return True
+                    return SendReceipt(ok=True, message_id=0, markup_json="")
                 except Exception:
                     return False
             logger.debug(f"AlertBotClient send failed: {type(e).__name__}: {str(e)[:120]}")

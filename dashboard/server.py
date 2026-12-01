@@ -1076,7 +1076,13 @@ def setup_dashboard(app: web.Application, bot: Any) -> None:
     async def api_alert_resend(request: web.Request) -> web.Response:
         body = await body_json(request)
         h = str(body.get("hash") or "")[:80]
-        return await bridge(lambda: api.alert_resend(h))
+        mode = str(body.get("mode") or "resend")[:10]
+        return await bridge(lambda: api.alert_resend(h, mode=mode))
+
+    async def api_alerts_repair(request: web.Request) -> web.Response:
+        body = await body_json(request)
+        limit = body.get("limit", 10)
+        return await bridge(lambda: api.alerts_repair(limit=limit))
 
     async def api_alert_template(request: web.Request) -> web.Response:
         return await bridge(api.template_preview)
@@ -1530,6 +1536,7 @@ def setup_dashboard(app: web.Application, bot: Any) -> None:
     r.add_get("/admin/api/alerts/stats", api_alerts_stats)
     r.add_post("/admin/api/alerts/test", api_alert_test)
     r.add_post("/admin/api/alerts/resend", api_alert_resend)
+    r.add_post("/admin/api/alerts/repair", api_alerts_repair)
     r.add_get("/admin/api/alerts/template", api_alert_template)
 
     r.add_get("/admin/api/ops", api_ops)

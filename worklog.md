@@ -1456,3 +1456,78 @@ PostgreSQL الدائمة: **عادت ومُثبتة** (اتصال + كتابة 
 - tests/test_v17_buttons_spec.py موسّع (سلّم المرشحين، جذر القروب، callback بعد النُفاد، منبثق/خاص/قناة، اللوغ user_id/root).
 - تحديث القيم الذهبية في test_message_context / test_alert_bot_v10_8 / test_two_buttons_v16_4 / test_alert_regression / test_alert_template_v11_6 / test_alert_ui_v11 / test_contact_target_v11_2 / test_v11_7_1_regressions / test_v12_4_dedup_hardening.
 - **السويت الكاملة: 1350 اختبار — 1297 ناجح، 53 فاشل = نفس فاشلات dashboard القديمة المثبتة — صفر انحدار جديد.**
+
+---
+
+# v17.5 — موثوقية أزرار التنبيهات (مواصفة المالك: التنفيذ الكامل في مرور واحد)
+
+## قسم 1 — التحقق المسبق (قراءة الشيفرة الفعلية — الفرع feature/alert-delivery-v2 على dd9bd0b)
+
+| # | السؤال | الجواب من الشيفرة الفعلية | الأثر على التنفيذ |
+|---|---|---|---|
+| 1 | هل يُكتب صف alerts لتنبيه فشلت كل مساراته؟ | لا. الإدراج في `add_alert_immediate` (database.py:3863) وهو مستدعى من `_record_sent_alert` (monitors.py:3684) في 4 مواضع كلها **بعد** الإرسال بنجاح (monitors.py:3279/3321/3566/3582). فشل الإرسال = لا صف إطلاقاً. | حزمة د تضيف `insert_alert_planned` (PLANNED قبل الإرسال) + مسار إنهاء في `add_alert_immediate` يحفظ دلالات bump الواحد للمرسل حرفياً. |
+| 2 | هل alert_text المخزّن HTML أم نص عادي؟ | HTML-escaped يُرسل بـ parse_mode="html" (build_alert_html alert_bot.py:802 + escape_alert_body contact_target.py:128). منذ v17.4 = النص الأصلي المهرّب فقط. | إعادة إرسال البيانات القديمة (حزمة هـ) تستخدم parse_mode="html" افتراضياً وبطاقة نظيفة card_plain عند PARSE_ENTITIES. |
+| 3 | هل can_send_alert وعدّادات الإحصاء تعدّ صفوف alerts؟ | `can_send_alert` (database.py:3949) تقرأ **sender_stats فقط** — لا تتأثر بنقل الإدراج. لكن `get_stats.alerts_last_hour` (database.py) تعدّ `FROM alerts WHERE timestamp > cutoff` → نقل الإدراج قبل الإرسال يضخّمها. | عند ALERT_RECEIPTS_ENABLED=true: استُثني PLANNED/SENDING/RETRY_WAIT/HELD_NO_BOT/FAILED_FINAL من alerts_last_hour (DELIVERED_FULL/PARTIAL + الصفوف القديمة NULL تبقى محسوبة). عدّادات dashboard التفصيلية تبقى كما هي عمداً (رؤية الفاشل في اللوحة مطلب مقبول). |
+| 4 | نوع قاعدة الإنتاج ونسخة Telethon وInputKeyboardButtonUserProfile؟ | الإنتاج = **Supabase PostgreSQL** (DATABASE_URL precedence — config.py:786، render.yaml:105). الاختبارات = sqlite. Telethon **1.45.0 مثبّتة** (requirements.txt:13). | كل هجرة ودالة DB مزدوجة المحرك (نمط `_migrate_alert_context`). زر InputKeyboardButtonUserProfile **حُذف من النطاق** بند ر1.د (access_hash خاص بالجلسة) — لا يُنفذ ولا يُعرَّف علمه. |
+| 5 | هل TARGET_GROUP_ID منتدى (topics)؟ | لا يمكن التحقق دون عملية حية (ممنوعة بلا موافقة). grep message_thread_id في *.py = **0 مطابقة** — مسار الإرسال يهبط على General منشوراً كان أو لا. | أُضيف `ALERT_TARGET_TOPIC_ID` (افتراضي 0 = السلوك الحالي حرفياً) — إن ضبطه المالك >1 أُضيف message_thread_id لحِمْل Bot API. موثق لا مُفعّل. |
+| 6 | هل استجابة sendMessage تحمل reply_markup؟ | نعم — Message.reply_markup حقل اختياري معروف في Bot API، والدليل داخل المشروع: scripts/test_alert_live.py:100 يقرأ `result.get("reply_markup")`. | حزمة ج تقرأ `result.reply_markup.inline_keyboard` من كل استجابة ناجحة (delivered_keyboard الفعلي) وتحفظ bot_message_id. |
+
+**فروق وثّقها التحقق المسبق وحُسمت بقاعدة «اتبع الشيفرة العاملة»:**
+- اسم الهجرة: المواصفة قالت 0006 لكن `migrations/0006_panel_auth.sql` محجوز → الملف **0007_alert_delivery.sql**.
+- `build_telegram_links` معرّفة في monitors.py:442 (غلاف على message_context) لا في nav_resolver.
+- `_nav_valid_username` = alias لـ `nav_resolver.is_valid_username` (regex ^[A-Za-z][A-Za-z0-9_]{4,31}$).
+- `sender_resolver.export_temporary_link` **حُذفت في v14.7.0** (77/77 فشل) — سلّم contact_target الحالي: username > openmessage > user_id (بدون temporary_link/phone في الاختيار).
+- `build_group_link(invite_link=)` (alert_bot.py:340) فعالة وتستهلكها message_context.build_group_root_url أولويةً أولى — لكنها غير مستدعاة من build_alert_html (alert_bot.py:957) → أ3 يمرّرها.
+- `-sender_needs_enrichment` عَلَم dict وليس دالة (monitors.py:1795) — الإثراء في pipeline (2185) قبل التحليل، والمطلوب ر1.أ: سقف انتظار إضافي قصير في **مسار الإرسال** نفسه.
+- topics: `_event_to_dict` يلتقط topic_id بالفعل (monitors.py:1774، forum_topic → reply_to_top_id أو reply_to_msg_id) وmessage_context يضيف الموضوع للرابط (topic>1، General=1 بلا معامل) — أ4 يوثّق الصيغة باختبار.
+- `AlertBotClient.send_buttons` موجودة في alert_ui.py:429 وتعيد bool — حزمة ج تضيف إيصالاً متوافقاً مع truthiness.
+- conftest: DB اختبار ثابت tests/_test_bot.db مع start_writer stub — الاختبارات الجديدة تتبع النمط نفسه.
+- br7_schema_v1.sql/validate_br7_v1.sql: مخطط br7 الموازي **غير المستخدم** (قرار D-1 معلق) وقد طُبّق على prod مع checksum مسجّل — تعديله يكسر دفتر الهجرات؛ التغيّر الفعلي على public عبر database.py + 0007 (موثق هنا بدل التعديل).
+
+## تنفيذ v17.5 — سجل الحزم (فرع feature/alert-delivery-v2، التزامات منفصلة بترتيب القسم 10)
+
+| # | الحزمة | Commit | النطاق |
+|---|---|---|---|
+| 1 | التحقق المسبق | 8e83c97 | worklog §1 + أعلام §9 في config.py |
+| 2 | د — قاعدة البيانات | b8f9872 | هجرة 0007 + دوال الإيصالات + الاحتفاظ |
+| 3 | ب — المخطط | fa75d0f | alert_plan.py (منطق خالص) |
+| 4 | أ + ر1.أ | 2ed79bb | _chat_info/بروفيل/دعوات/أ5/انتظار المرسل |
+| 5 | ج — المحرك | 40a1143 | alert_delivery.py + SendReceipt + اللوحة الفعلية |
+| 6 | عامل outbox | 2520301 | main.py + كاناري العضوية |
+| 7 | هـ — اللوحة | c28ad1b | resend/repair + app.js + الفلاتر |
+| 8 | و — المراقبة | 8c8e2ef | عدادات + health/full + لافتات |
+| 9 | الاختبارات | (هذا الالتزام) | 8 ملفات، 62 اختباراً |
+
+**حسمات التنفيذ الموثقة (قاعدة «اتبع الشيفرة التي تعمل»):**
+1. الهجرة **0007** لا 0006 (الاسم محجوز لـ panel_auth).
+2. sources.chat_username موحّد مع العمود الموجود `username` — لا تكرار عمود.
+3. `chat_id = chat_id` في group_add استُبدل بتطبيع blocked_add عبر `normalize_chat_id` المشتركة؛ البحث يقبل الصيغتين (-100/bare)؛ تقرير المشتبه في groups_list (`normalize_suspects`) بلا تعديل تلقائي للقديم.
+4. الإثراء المفرد `sender_url_forms` يوفر tg://user?id للمرسل بلا username — بطاقة «👤 عبر الرسالة» تُبنى من alert_plan (ر1.ج) وتمر على المدقق الصارم.
+5. سلالم BUTTON_USER_*/URL_INVALID الداخلية في AlertBot (v17.1 المثبتة) تبقى هي منفذ إعادة الترشيح؛ المحرك الجديد يصنّف ويطبق الميزانيات والإيصالات والإمهال خلفها.
+6. صفوف SENDING ذات lease_until المنقضي قابلة للسحب من الـoutbox (استرداد عامل منهار) — شرط lease يمنع سحب SENDING الحي.
+7. كاناري العضوية خلف علمه ALERT_MEMBERSHIP_CANARY (افتراضي true، بلا رسائل اختبار).
+8. زر InputKeyboardButtonUserProfile حذف نهائياً من النطاق (ر1.د) — ALERT_USERPROFILE_BUTTON لا يُعرَّف.
+9. الاحتفاظ يُحذف من alert_deliveries ويُمسح spec_json فقط — صف التنبيه محفوظ.
+10. الإيمهال في on-mode: HELD_NO_BOT يُسلم للـoutbox فوراً (لا fallback فوري للحسابات — السلّم حرفي: (أ)(ب)←إمهال←(ج)).
+
+**ر2 (B_Bot):** التشخيص — الشيفرة لا تكتب B_Bot منذ v14.5.1 (بناء القالب v17.4 بلا أي ترويسة؛ grep كامل موثق في التحقق المسبق). السطر الأزرق في لقطة المالك = توقيع الناشر من تيليجرام نفسه فوق منشورات القناة — علاجه إعداد القناة (تعديل ← المشرفون ← إيقاف «توقيع الرسائل»/«إظهار منشئي المنشورات»)، وهو إعداد يملكه المالك لا الكود. الاختبار test_alert_no_bbot.py يثبت: البطاقة والنظام بلا B_Bot حتى لو اسم المرسل B_Bot، وecho guard التاريخي باقٍ.
+
+**الحدود المعترف بها (مواصفة §12):** tg://user?id لمرسل بلا username (بديله via_message/tg_user مع reach_class)، t.me/c لغير الأعضاء (بديله invite خلف موافقة المالك)، أزرار inline من حسابات المستخدمين (السلّم نصي)، دقة الزر المرفوض داخل Bot API (المصنف احتمالي موثق)، التكرار بعد مهلة غامضة (بديله dup-check الاختياري + dedup message_hash)، قياس نقرات URL (بديله reach_class في الإيصال).
+
+## v17.5-fix — إغلاق الفجوة بين خطوة الاختبارات والسويت الكاملة (التشغيل الكامل كخطوة إلزامية)
+
+### التشخيص (التشغيل الكامل الأول بعد step10: 88 فشلاً = 53 خط أساس + 35 جديداً)
+الملفات الجديدة الستة كانت خضراء عند step9 لأنها رُكضت **ملفاتَ متجاورة** لا داخل السويت الكاملة. التشغيل الكامل كشف علتين:
+
+1. **علة إنتاجية حقيقية في `add_alert_immediate` (فرع planned-finalize)**: حين يوجد صف PLANNED مُدرج قبل الإرسال (حزمة د)، كان إنهاء التسليم يُحدّث أعمدة الإيصال فقط (delivery_state/final_transport/bot_message_id/buttons_delivered) — **بدون تحديث أعمدة البيانات الفعلية**. النتيجة: `contact_method` يبقى `sender_target.target_type` لحظة التخطيط (`user_id`) بدل الطريقة المرفقة فعلاً (`mention_button`/`link`/`username`) — خرق مباشر لعقد v10.8/v17.2/v17.3 (الاختبارات: test_alert_bot_v10_8 + test_sender_access_v10_7 ×3 + test_alert_ui_v11 TestNameEntityHeal ×3 — 7 فشلات).
+2. **هشاشة اختبارية ×2**: (أ) `asyncio.get_event_loop().run_until_complete(run())` في الملفات الستة الجديدة — ينهار RuntimeError بعد أي اختبار async يديره pytest-asyncio في العملية نفسها (loop السياسة يصير مفقوداً/مغلقاً) — 28 استدعاءً. (ب) الملفات الأربعة التي تنشئ `EnhancedDatabase()` مباشرة كانت تظن أن `os.environ["DB_FILE"]` لكل ملف يعزلها — لكن conftest يضبط DB_FILE **قبل** استيراد config فيقرأه CFG مرة واحدة: كل الملفات تشارك `_test_bot.db` فعلياً، وصفوف PLANNED المتروكة من ملف تتسرب إلى `claim_alerts_for_delivery` في ملف آخر (5 صفوف بدل 1).
+
+### الإصلاح
+1. **database.py** — فرع planned-finalize في `add_alert_immediate`: تحديث أعمدة البيانات الفعلية من سجل ما بعد الإرسال (contact_method/sender_username/sender_display/sender_contact_url/message_id/msg_link/group_link/chat_username/topic_id/buttons_json — نفس أعمدة INSERT على المحركين) قبل bump المرسل الواحد. دلالات بلا تغيير: التكرار المسلّم فعلاً (DELIVERED_*) لا يُلمس حرفياً.
+2. **الملفات الستة**: `asyncio.get_event_loop().run_until_complete(run())` → `asyncio.run(run())` (نشأة loop طازجة لكل اختبار — بلا اعتماد على حالة السياسة).
+3. **الملفات الأربعة** (dashboard/db_receipts/outbox/resend): fixture autouse `_v175_fresh_db_file` يحذف ملف CFG.DB_FILE الفعلي (+wal/shm) قبل كل اختبار — عزل حقيقي مطابق لنواة الملفات.
+4. **test_alert_ui_v11**: تأكيدات `assert ok is True` الثلاث على `AlertBotClient.send_buttons` → `assert ok` (truthiness) — العقد الموثق §5.9: الإيصال SendReceipt (ok+message_id+اللوحة المسلّمة) truthy لا `True` حرفياً.
+
+### النتيجة الكمية
+- **السويت الكاملة: 1440 اختباراً — 1387 ناجحاً، 53 فاشلاً = خط الأساس المعروف حرفياً (test_dashboard_v15_1 ×39 + v15_7 ×11 + v15_8 ×3) — صفر فشل جديد، و+90 اختباراً على أساس v17.1 (1350).**
+- درس مُوثق: «الملفات الجديدة خضراء» لا يُقاس إلا داخل السويت الكاملة — التشغيل الكامل شرط قبول كل حزمة قادمة.

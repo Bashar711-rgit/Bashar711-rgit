@@ -1176,6 +1176,11 @@ class EnhancedAccountMonitor:
         self._entity_negative_cache: TTLCache = TTLCache(
             maxsize=CFG.ENTITY_CACHE_MAX_SIZE, ttl=30,
         )
+        # v17.5 (أ2): بروفايل المحادثة — chat_username/is_public/invite_link
+        # من sources ثم يُحدّث عند أول رسالة — يعتمد عليه عند فشل الحلّ الحيّ.
+        self._chat_profile_cache: TTLCache = TTLCache(
+            maxsize=CFG.ENTITY_CACHE_MAX_SIZE, ttl=1800,
+        )
         self._cache_lock = asyncio.Lock()
         self._processed_hashes: LRUCache = LRUCache(maxsize=CFG.PROCESSED_HASHES_MAX_SIZE)
         self._processed_lock = asyncio.Lock()
@@ -1259,11 +1264,142 @@ class EnhancedAccountMonitor:
                     async with self._cache_lock: self._entity_cache[cache_key] = entity
                 else:
                     self._entity_negative_cache[cache_key] = True
-        uname = getattr(entity, "username", None) if entity else None
-        links = build_telegram_links(chat_id, message_id, username=uname)
+        if not getattr(CFG, "ALERT_LINK_FIXES_ENABLED", False):
+            # ══ المسار القديم حرفياً (الأعلام مطفأة) ══
+            uname = getattr(entity, "username", None) if entity else None
+            links = build_telegram_links(chat_id, message_id, username=uname)
+            title = None
+            if entity: title = getattr(entity, "title", None) or getattr(entity, "first_name", None)
+            return {"entity": entity, "title": title, "group_link": links["group"], "msg_link": links["message"]}
+        # ══ v17.5 (أ1): مرشّحو username — entity.username ← أول username نشط
+        # في entity.usernames ← chat_username القادم من الحدث ← بروفايل
+        # المحادثة (أ2). فشل الحلّ لا يُلغي اسماً صالحاً جاء من الحدث —
+        # تخرج روابط t.me/c/… (للأعضاء فقط) لمجموعة عامة رغم أن الحدث
+        # يحمل chat_username صالحاً (P1/P18).
+        profile: Optional[Dict[str, Any]] = self._chat_profile_cache.get(chat_id)
         title = None
-        if entity: title = getattr(entity, "title", None) or getattr(entity, "first_name", None)
-        return {"entity": entity, "title": title, "group_link": links["group"], "msg_link": links["message"]}
+        cand = ""
+        if entity:
+            title = getattr(entity, "title", None) or getattr(entity, "first_name", None)
+            cand = _mc_clean_username(getattr(entity, "username", None))
+            if not cand:
+                try:
+                    for _ru in (getattr(entity, "usernames", None) or []):
+                        if getattr(_ru, "active", True):
+                            _cu = _mc_clean_username(getattr(_ru, "username", None))
+                            if _cu:
+                                cand = _cu
+                                break
+                except Exception:
+                    pass
+        if not cand:
+            cand = _nav_valid_username(chat_username) and _mc_clean_username(chat_username) or ""
+        if not cand and profile:
+            cand = _nav_valid_username(profile.get("chat_username")) and _mc_clean_username(profile.get("chat_username")) or ""
+        links = build_telegram_links(chat_id, message_id, username=cand or None)
+        msg_link = links.get("message") or "#"
+        group_link = links.get("group") or "#"
+        # link_quality — يدخل الإيصال لاحقاً (مواصفة أ1):
+        # public (username نشط) | member_only (t.me/c/…) | none | uncertain
+        if cand:
+            link_quality = "public"
+        elif msg_link.startswith("https://t.me/c/"):
+            link_quality = "member_only"
+        elif int(message_id or 0) > 0 and msg_link == "#":
+            # (أ4): سلوك غير مؤكد — توجد رسالة لكن لا يمكن بناء رابط
+            # (مجموعة عادية بلا username / منتدى بلا معلومات كافية) —
+            # يُسجل uncertain بدل اختلاق رابط (مواصفة أ4).
+            link_quality = "uncertain"
+        else:
+            link_quality = "none"
+        # (أ4): مواضيع المنتديات — General(1) بلا معامل؛ أي topic_id>1
+        # يُدرج قبل msg في الصيغة المرجعية (message_context يفعل ذلك) —
+        # الصيغة موثقة باختبار test_alert_link_inputs.py.
+        # (أ2): بروفايل المحادثة — تحديث عند أول رسالة + حفظ DB خلفياً.
+        try:
+            if cand or title:
+                _prof = dict(profile or {})
+                if cand:
+                    _prof["chat_username"] = cand
+                if title:
+                    _prof["title"] = title
+                _prof["is_public"] = bool(cand)
+                self._chat_profile_cache[chat_id] = _prof
+                if cand:
+                    from task_util import spawn_bg as _sp
+                    _sp(
+                        self.db.update_chat_profile(int(chat_id), chat_username=cand, is_public=True),
+                        name=f"chat_profile_{self.account['name']}_{chat_id}",
+                    )
+        except Exception:
+            pass
+        return {"entity": entity, "title": title, "group_link": group_link, "msg_link": msg_link,
+                "username": cand or None, "link_quality": link_quality, "invite_link": None}
+
+    async def _ensure_invite_link(self, client: TelegramClient, chat_id: int) -> Optional[str]:
+        """v17.5 (أ3) — روابط الدعوة للمصادر الخاصة، خلف
+        ALERT_INVITE_EXPORT_ENABLED (افتراضي false حتى موافقة المالك).
+
+        * مرة لكل مصدر خاص خارج المسار الساخن (نتيجة تُحفظ على sources).
+        * تفضيل الرابط الأساسي الموجود (GetFullChannel.exported_invite) —
+          لا إنشاء رابط جديد إلا إن سمحت الصلاحية (can_invite_users).
+        * فشل الصلاحية يُخزّن سلبياً 24 ساعة (invite_checked_at) ولا
+          يُعاد في كل تنبيه.
+        * لا تصدير للمجموعات العامة إطلاقاً.
+        """
+        if not getattr(CFG, "ALERT_INVITE_EXPORT_ENABLED", False):
+            return None
+        s_cid = str(int(chat_id or 0))
+        if not s_cid.startswith("-100"):
+            return None  # لا تصدير للمجموعات العامة إطلاقاً
+        now = time.time()
+        try:
+            src = None
+            try:
+                src = await self.db.get_source(int(chat_id))
+            except Exception:
+                src = None
+            if src:
+                il = str(src.get("invite_link") or "").strip()
+                if il:
+                    return il
+                checked = src.get("invite_checked_at")
+                if checked and (now - float(checked)) < 86400:
+                    return None  # فحص سابق (سلبي/عاجز) — لا إعادة كل تنبيه
+        except Exception:
+            pass
+        try:
+            from telethon.tl.functions.channels import GetFullChannelRequest
+            from telethon.tl.types import InputChannel
+            full = await client(GetFullChannelRequest(InputChannel(int(s_cid[4:]), 0)))
+            fc = getattr(full, "full_chat", None)
+            link = ""
+            for inv in (getattr(fc, "exported_invite", None) or []):
+                link = str(getattr(inv, "link", "") or "")
+                break
+            if not link:
+                link = str(getattr(fc, "invite_link", "") or "")
+            can_invite = bool(getattr(fc, "can_invite_users", False)) or bool(link)
+            if link and not can_invite:
+                link = ""
+            try:
+                await self.db.update_chat_profile(
+                    int(chat_id), invite_link=link or None, invite_checked_at=now)
+            except Exception:
+                pass
+            if link:
+                logger.info(f"[ALERT] invite link ready for private source chat={chat_id} (owner-approved export)")
+            else:
+                logger.debug(f"[ALERT] invite export: no usable primary link for chat={chat_id} (can_invite={can_invite})")
+            return link or None
+        except Exception as e:
+            # فشل الصلاحية/الشبكة → سلبي 24 ساعة بلا إعادة كل تنبيه
+            try:
+                await self.db.update_chat_profile(int(chat_id), invite_checked_at=now)
+            except Exception:
+                pass
+            logger.debug(f"ensure_invite_link failed chat={chat_id}: {type(e).__name__}: {str(e)[:120]}")
+            return None
 
     def _build_alert(self, sender: Dict, chat: Dict, keyword: str, text: str, analysis: Dict = None, contact_target: Any = None, context: Any = None) -> Tuple[str, Optional[List]]:
         data_view = {
@@ -3038,6 +3174,19 @@ class EnhancedAccountMonitor:
         chat_info["id"] = chat_id
         chat_info["message_id"] = message_id
         chat_info["username"] = chat_username
+        # ══ v17.5 (أ3): رابط دعوة للمصادر الخاصة — خلف ALERT_INVITE_EXPORT_ENABLED
+        # (افتراضي false) — خارج المسار الساخن فعلياً: مرة لكل مصدر، النتيجة
+        # على sources، والفشل سلبي 24 ساعة. لا تصدير للعامة إطلاقاً.
+        try:
+            _cu_probe = _mc_clean_username(chat_info.get("username") or chat_username)
+            if (getattr(CFG, "ALERT_INVITE_EXPORT_ENABLED", False)
+                    and not _cu_probe and str(int(chat_id or 0)).startswith("-100")):
+                _invite = await self._ensure_invite_link(send_client, int(chat_id))
+                if _invite:
+                    chat_info["invite_link"] = _invite
+                    data["invite_link"] = _invite
+        except Exception as _inv_err:
+            logger.debug(f"invite export skipped [{account_name}]: {type(_inv_err).__name__}")
         analysis["msg_hash"] = msg_hash
         nav_sender_username: Optional[str] = None
         try:
@@ -3058,6 +3207,32 @@ class EnhancedAccountMonitor:
         # لحساب المراقب لا للمرسل. الحذف يوفر أيضاً حتى 3 ثوانٍ من
         # الانتظار الداخلي لكل تنبيه بلا username (مهلة 3.0s كانت تُدفع
         # في المسار الحرج للإرسال).
+        # ══ v17.5 (ر1.أ): سقف انتظار إثراء المرسل في مسار الإرسال ══
+        # ALERT_SENDER_WAIT_MS (افتراضي 600ms) — إن غاب المرسل عن الحدث
+        # ولم يُكمل الإثراء في الـpipeline، محاولة أخيرة بسقف قصير عبر
+        # sender_resolver ثم البناء بما توفر (لا حجب طويل، فشل-آمن).
+        if (getattr(CFG, "ALERT_LINK_FIXES_ENABLED", False)
+                and int(sender_id or 0) > 0
+                and not (sender_username or data.get("sender_username")
+                         or data.get("sender_usernames"))
+                and (data.get("sender_type") or "").lower() not in ("channel", "anonymous")):
+            _sw_s = max(0.0, int(getattr(CFG, "ALERT_SENDER_WAIT_MS", 600) or 600)) / 1000.0
+            if _sw_s > 0:
+                try:
+                    from sender_resolver import sender_intel as _si_wait
+                    _sw_res = await asyncio.wait_for(
+                        _si_wait.resolve_entity(send_client, int(sender_id)), timeout=_sw_s)
+                    if _sw_res is not None and getattr(_sw_res, "ok", False):
+                        _sw_u = _mc_clean_username(getattr(getattr(_sw_res, "entity", None), "username", None))
+                        if _sw_u and not (sender_username or data.get("sender_username")):
+                            sender_username = _sw_u
+                            data["sender_username"] = _sw_u
+                            logger.info(
+                                f"[ALERT] sender enrichment succeeded in send path "
+                                f"[{account_name}] sender={sender_id} username={_sw_u} "
+                                f"(wait_cap={_sw_s:.2f}s)")
+                except Exception as _sw_err:
+                    logger.debug(f"sender wait skipped [{account_name}]: {type(_sw_err).__name__}")
         sender_target = _resolve_contact_target(
             sender_id=sender_id,
             username=nav_sender_username or sender_username or data.get("sender_username"),
@@ -3252,17 +3427,184 @@ class EnhancedAccountMonitor:
             self._note_post_capable(c)
 
         alert_bot = getattr(self._bot_ref, "alert_bot", None) if self._bot_ref is not None else None
-        if alert_bot is not None and getattr(alert_bot, "enabled", False):
+
+        # ══ v17.5 (حزمة ج shadow + حزمة د إيصالات) ══
+        # بناء AlertSpec (منطق خالص من alert_plan) — أساس: الإيصالات
+        # (spec_json على صف PLANNED) والسطر الظلّي [DELIVERY-SHADOW]
+        # والسطر الموحد [DELIVERY]. صفر I/O — بناء dict فقط.
+        _spec = None
+        _delivery_mode = str(getattr(CFG, "ALERT_DELIVERY_V2", "off") or "off").strip().lower()
+        _receipts_on = bool(getattr(CFG, "ALERT_RECEIPTS_ENABLED", False))
+        if (_spec is None and (_receipts_on or _delivery_mode in ("shadow", "on"))):
             try:
-                _ok, _method, _reason = await alert_bot.send(
-                    data, analysis,
-                    msg_link=chat_info.get("msg_link"),
-                    group_link=chat_info.get("group_link"),
-                    chat_username=chat_username,
-                    sender_username=sender.get("username"),
-                    contact_target=sender_target,
-                    context=_ctx,
+                from alert_plan import AlertSpec as _AS, ChatSpec as _CS, SenderSpec as _SS
+                _cu_final = _mc_clean_username(chat_username or chat_info.get("username") or "")
+                _spec = _AS(
+                    message_hash=msg_hash,
+                    chat=_CS(
+                        id=int(chat_id or 0),
+                        username=_cu_final,
+                        title=str(chat_info.get("title") or ""),
+                        is_public=bool(_cu_final),
+                        invite_link=str(chat_info.get("invite_link") or data.get("invite_link") or ""),
+                        link_quality=str(chat_info.get("link_quality")
+                                         or ("public" if _cu_final else "none")),
+                    ),
+                    sender=_SS(
+                        id=int(sender_id or 0),
+                        usernames=tuple(str(u) for u in (data.get("sender_usernames") or []) if str(u).strip()),
+                        name=str(display_name or ""),
+                        type=str(data.get("sender_type") or ""),
+                        access_hash=(int(sender_access_hash) if sender_access_hash is not None else None),
+                    ),
+                    message_id=int(message_id or 0),
+                    topic_id=int(data.get("topic_id") or 0),
+                    card_html=alert_text or "",
+                    card_plain=visible_card_text(alert_text or ""),
+                    keyword=str(keyword or ""),
+                    analysis_summary=str((analysis or {}).get("summary") or "")[:500],
                 )
+            except Exception as _spec_err:
+                logger.debug(f"alert spec build skipped [{account_name}]: {type(_spec_err).__name__}")
+                _spec = None
+
+        def _delivery_log(state: str, transport: str, err: str = "-") -> None:
+            """v17.5 (حزمة و): السطر الموحد [DELIVERY] — يحل محل buttons=n/2
+            في إيصالات المسار هنا؛ حالة سلسلة التسليم كاملة بحقل واحد."""
+            try:
+                _lq = str(chat_info.get("link_quality")
+                          or ("public" if _mc_clean_username(chat_username or chat_info.get("username"))
+                              else ("member_only" if str(int(chat_id or 0)).startswith("-100") else "none")))
+                _su = "username" if _mc_clean_username(sender.get("username") or "") else (
+                    "tg_user" if sender_target.user_id_url else "none")
+                logger.info(
+                    f"[DELIVERY] hash={msg_hash} state={state} transport={transport} "
+                    f"sender={_su} group={_lq} err={str(err or '-')[:60]}")
+            except Exception:
+                pass
+
+        # ══ (حزمة ج shadow): ماذا كان سيفعل المحرك الجديد — بلا إرسال ══
+        if _delivery_mode == "shadow" and _spec is not None:
+            try:
+                from alert_plan import (sender_button_candidates as _sbc,
+                                        group_button_candidates as _gbc,
+                                        summarize_reach as _sumr)
+                _sc = _sbc(_spec, selected_url=sender_target.selected_url,
+                           selected_kind=sender_target.target_type)
+                _gc = _gbc(_spec)
+                logger.info(
+                    f"[DELIVERY-SHADOW] hash={msg_hash} "
+                    f"sender_first={(_sc[0].url if _sc and _sc[0].valid else 'none')} "
+                    f"reach={_sumr(_sc)} "
+                    f"group_first={(_gc[0].url if _gc and _gc[0].valid else 'none')} "
+                    f"link_quality={_spec.chat.link_quality} "
+                    f"candidates={sum(1 for x in _sc if x.valid)}/{len(_sc)}")
+            except Exception as _shadow_err:
+                logger.debug(f"delivery shadow skipped: {type(_shadow_err).__name__}")
+
+        # ══ (حزمة د): إدراج صف التنبيه قبل الإرسال بحالة PLANNED ══
+        # كي يوجد صف لكل تنبيه فاشل (كان الإدراج بعد الإرسال حصراً).
+        if _receipts_on and _spec is not None:
+            try:
+                _rec_ml = chat_info.get("msg_link")
+                _rec_ml = _rec_ml if _rec_ml and _rec_ml != "#" else ""
+                _rec_gl = chat_info.get("group_link")
+                _rec_gl = _rec_gl if _rec_gl and _rec_gl != "#" else ""
+                _rec_u = _mc_clean_username(sender.get("username") or "")
+                _rec_buttons_json = ""
+                try:
+                    _rb = _mc_build_alert_buttons(
+                        sender_id=sender_id,
+                        sender_username=_rec_u or None,
+                        msg_link=_rec_ml or None,
+                        group_link=_rec_gl or None,
+                        contact_url=sender_target.selected_url or None,
+                    )
+                    _rec_buttons_json = json.dumps(
+                        _rb, ensure_ascii=False, separators=(",", ":"))[:2000]
+                except Exception:
+                    pass
+                await self.db.insert_alert_planned(
+                    AlertRecord(
+                        message_hash=msg_hash,
+                        chat_id=int(chat_id or 0),
+                        sender_id=int(sender_id or 0),
+                        account_name=account_name,
+                        keyword=str(keyword or ""),
+                        alert_text=alert_text or "",
+                        timestamp=time.time(),
+                        contact_method=(sender_target.target_type or "")[:20],
+                        sender_username=_rec_u,
+                        sender_display=str(display_name or "")[:255],
+                        sender_contact_url=(sender_target.selected_url or "")[:500],
+                        message_id=int(data.get("message_id") or 0),
+                        msg_link=_rec_ml[:500],
+                        group_link=_rec_gl[:500],
+                        chat_username=_mc_clean_username(chat_username or chat_info.get("username") or ""),
+                        topic_id=int(data.get("topic_id") or 0),
+                        buttons_json=_rec_buttons_json,
+                    ),
+                    spec_json=_spec.to_json(),
+                )
+            except Exception as _pl_err:
+                logger.debug(f"planned insert skipped [{account_name}]: {type(_pl_err).__name__}")
+
+        if alert_bot is not None and getattr(alert_bot, "enabled", False):
+            _receipt_v2 = None
+            try:
+                if _delivery_mode == "on" and _spec is not None:
+                    # ══ v17.5 (حزمة ج — ALERT_DELIVERY_V2=on): نقطة الدخول
+                    # الواحدة deliver_alert — السلّم (أ) Bot API ← (ب) عميل
+                    # البوت MTProto (داخليان في AlertBot.send) + ميزانيات
+                    # منفصلة + إيصالات + تحقق اللوحة الفعلية. shadow/off
+                    # يكملان النداء المباشر القديم حرفياً.
+                    from alert_delivery import (
+                        deliver_alert as _da,
+                        finalize_receipt as _fr,
+                        STATE_HELD_NO_BOT as _ST_HELD,
+                    )
+                    _receipt_v2 = await _da(
+                        _spec,
+                        alert_bot=alert_bot,
+                        data=data,
+                        analysis=analysis,
+                        send_kwargs=dict(
+                            msg_link=chat_info.get("msg_link"),
+                            group_link=chat_info.get("group_link"),
+                            chat_username=chat_username,
+                            sender_username=sender.get("username"),
+                            contact_target=sender_target,
+                            context=_ctx,
+                        ),
+                        db=self.db,
+                        account_name=account_name,
+                    )
+                    if _receipt_v2.ok:
+                        _ok, _method, _reason = True, "bot_delivery", ""
+                    elif _receipt_v2.state == _ST_HELD:
+                        # (مواصفة §5.5): الإمهال — الـoutbox يملك التسليم
+                        # لاحقاً (بأزرار كاملة عند عودة البوت أو متدهوراً).
+                        logger.info(
+                            f"[DELIVERY] hash={msg_hash} state=HELD_NO_BOT — "
+                            f"hold_ms={_receipt_v2.hold_ms} (outbox owns delivery)")
+                        return True
+                    else:
+                        await _fr(_receipt_v2, db=self.db, message_hash=msg_hash)
+                        _ok, _method, _reason = False, None, _receipt_v2.error_text
+                        logger.warning(
+                            f"AlertBot failed (delivery-v2 class={_receipt_v2.error_class}) "
+                            f"→ user-account fallback [{account_name}]")
+                        _delivery_log("RETRY", "bot_api", _receipt_v2.error_class)
+                else:
+                    _ok, _method, _reason = await alert_bot.send(
+                        data, analysis,
+                        msg_link=chat_info.get("msg_link"),
+                        group_link=chat_info.get("group_link"),
+                        chat_username=chat_username,
+                        sender_username=sender.get("username"),
+                        contact_target=sender_target,
+                        context=_ctx,
+                    )
                 if _ok:
                     logger.info(
                         f"🤖 Alert delivered via AlertBot [{account_name}] | "
@@ -3272,6 +3614,7 @@ class EnhancedAccountMonitor:
                     # v14.9.3: الرد التعويضي «👤» المنفصل أُلغي — الاسم ومعه
                     # وسيلة الوصول داخل البطاقة نفسها (صيغة الصورة المرجعية)،
                     # ورسالة ردّ إضافية في القناة = تكرار رفضه المالك صراحة.
+                    _delivery_log("FULL", "bot_api")
                     _bmsg_v11 = chat_info.get("msg_link")
                     _bmsg_v11 = _bmsg_v11 if _bmsg_v11 and _bmsg_v11 != "#" else None
                     _busr_v11 = sender_target.selected_url or None
@@ -3280,6 +3623,12 @@ class EnhancedAccountMonitor:
                             None, data, msg_hash, account_name, keyword, alert_text,
                             chat_id, sender_id, display_name, contact_method=_method,
                             button_message_url=_bmsg_v11, button_user_url=_busr_v11,
+                            bot_message_id=((_receipt_v2.bot_message_id if _receipt_v2 else None)
+                                            or data.get("_alert_message_id")
+                                            or getattr(alert_bot, "last_alert_message_id", None)),
+                            buttons_delivered=(_receipt_v2.buttons_delivered if _receipt_v2 is not None
+                                               else (len(buttons) if buttons else 0)),
+                            final_transport="bot_api",
                         )
                     except Exception as _bot_rec_err:
                         from unified_alerts.stats import get_unified_stats as _gus_r
@@ -3291,14 +3640,17 @@ class EnhancedAccountMonitor:
                             f"{type(_bot_rec_err).__name__}: {str(_bot_rec_err)[:150]} — NOT resending (v13 RC-2)"
                         )
                     return True
-                try:
-                    await self.db.mark_alert_dispatched(
-                        msg_hash, status="failed", error=str(_reason or "")[:300])
-                except Exception:
-                    pass
+                if _receipt_v2 is None:
+                    # (shadow/off فقط): سياسة النتيجة المجهولة القائمة —
+                    # في on التصنيف والسياسات تمت داخل deliver_alert.
+                    try:
+                        await self.db.mark_alert_dispatched(
+                            msg_hash, status="failed", error=str(_reason or "")[:300])
+                    except Exception:
+                        pass
                 _unk_reason = str(_reason or "")
                 _ui = getattr(self._bot_ref, "alert_ui_client", None) if self._bot_ref is not None else None
-                _policy = unknown_send_result_policy(_unk_reason, _ui is not None)
+                _policy = unknown_send_result_policy(_unk_reason, _ui is not None) if _receipt_v2 is None else "resend"
                 if _policy == "verify":
                     _expected = normalize_for_fingerprint(
                         visible_card_text(alert_text or ""))[:48]
@@ -3317,11 +3669,15 @@ class EnhancedAccountMonitor:
                                 msg_hash, status="delivered", error="verified_after_unknown")
                         except Exception:
                             pass
+                        _delivery_log("FULL", "bot_api", "verified_after_unknown")
                         try:
                             await self._record_sent_alert(
                                 None, data, msg_hash, account_name, keyword, alert_text,
                                 chat_id, sender_id, display_name,
                                 contact_method="bot_verified",
+                                bot_message_id=data.get("_alert_message_id"),
+                                buttons_delivered=(len(buttons) if buttons else 0),
+                                final_transport="bot_api",
                             )
                         except Exception as _ver_rec_err:
                             from unified_alerts.stats import get_unified_stats as _gus_r
@@ -3352,6 +3708,7 @@ class EnhancedAccountMonitor:
                     f"AlertBot failed → user-account fallback [{account_name}] "
                     f"(msg_hash={msg_hash}): {_reason}"
                 )
+                _delivery_log("RETRY", "bot_api", _reason)
             except Exception as _ab_err:
                 try:
                     await self.db.mark_alert_dispatched(
@@ -3567,6 +3924,9 @@ class EnhancedAccountMonitor:
                     fallback_sent_msg, data, msg_hash, account_name, keyword, alert_text,
                     chat_id, sender_id, display_name,
                     contact_method=(outcome.get("method") or "link"),
+                    bot_message_id=getattr(fallback_sent_msg, "id", None),
+                    buttons_delivered=0,  # حسابات المستخدمين لا ترسل أزرار inline (قيد منصة)
+                    final_transport="user_account",
                 )
             except Exception as _fb_rec_err:
                 from unified_alerts.stats import get_unified_stats as _gus_r
@@ -3577,11 +3937,16 @@ class EnhancedAccountMonitor:
                     f"[{account_name}] msg_hash={msg_hash}: "
                     f"{type(_fb_rec_err).__name__}: {str(_fb_rec_err)[:150]} — NOT resending (v13 RC-2)"
                 )
+            _delivery_log("FULL", "user_account")
             return True
+        _delivery_log("FULL", "user_account")
         try:
             await self._record_sent_alert(
                 sent_msg, data, msg_hash, account_name, keyword, alert_text, chat_id, sender_id, display_name,
                 contact_method=(outcome.get("method") or "link"),
+                bot_message_id=getattr(sent_msg, "id", None),
+                buttons_delivered=0,  # حسابات المستخدمين لا ترسل أزرار inline (قيد منصة)
+                final_transport="user_account",
             )
         except Exception as _rec_err:
             from unified_alerts.stats import get_unified_stats as _gus_r
@@ -3697,6 +4062,9 @@ class EnhancedAccountMonitor:
         button_user_url: Optional[str] = None,
         alert_status: str = "sent",
         notification_error: Optional[str] = None,
+        bot_message_id: Optional[int] = None,
+        buttons_delivered: Optional[int] = None,
+        final_transport: str = "bot_api",
     ) -> None:
         if _capture.enabled:
             _capture.mark_alerted(data.get("chat_id"), data.get("message_id"))
@@ -3785,7 +4153,11 @@ class EnhancedAccountMonitor:
                 group_link=_rec_group_link[:500],
                 chat_username=_rec_chat_username,
                 topic_id=_rec_topic,
-                buttons_json=_rec_buttons_json))
+                buttons_json=_rec_buttons_json),
+                bot_message_id=(int(bot_message_id) if bot_message_id else None),
+                buttons_delivered=(int(buttons_delivered) if buttons_delivered is not None else None),
+                final_transport=final_transport,
+            )
         except Exception as _air_err:
             logger.debug(f"immediate receipt failed [{account_name}]: {type(_air_err).__name__}")
         try:

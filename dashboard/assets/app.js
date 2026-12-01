@@ -688,7 +688,9 @@ tabLoaders.alerts = async function () {
 
 async function loadAlerts() {
   const status = $("alStatusFilter").value;
-  const r = await api(`/admin/api/alerts?page=${alPage}&status=${status}`);
+  const dstate = ($("alDeliveryFilter") || {}).value || "all";
+  const stq = dstate !== "all" ? `delivery:${dstate}` : status;
+  const r = await api(`/admin/api/alerts?page=${alPage}&status=${encodeURIComponent(stq)}`);
   if (!r.ok) { toast("تعذر تحميل السجل", true); return; }
   const d = r.data;
   const rows = (d.items || []).map((a) => {
@@ -697,13 +699,17 @@ async function loadAlerts() {
     const btns = [];
     if (a.has_msg_button) btns.push('<span class="pill muted">زر رسالة</span>');
     if (a.has_user_button) btns.push('<span class="pill muted">زر مرسل</span>');
-    const resend = a.status !== "sent" ? ` <button class="btn sm" data-resend="${esc(a.id)}" data-hash="${esc((a.text || "").slice(0, 0))}" data-id2="${esc(a.id)}">إعادة</button>` : "";
+    // v17.5: حالة التسليم الفعلية من الإيصال (delivery_state) + الأزرار المسلّمة
+    const ds = a.delivery_state ? `<span class="pill muted" title="حالة التسليم: ${esc(a.delivery_state)}${a.final_transport ? " · " + esc(a.final_transport) : ""}">${esc(deliveryLabel(a.delivery_state))}${a.buttons_delivered != null ? " · أزرار " + esc(String(a.buttons_delivered)) : ""}</span>` : "";
+    const degraded = a.delivery_state && a.delivery_state !== "DELIVERED_FULL";
+    const resend = a.status !== "sent" ? ` <button class="btn sm" data-resend="1" data-mode="resend" data-hash="${esc(a.message_hash || "")}" data-id2="${esc(a.message_hash || a.id)}">إعادة</button>` : "";
+    const repair = degraded && a.final_transport !== "user_account" ? ` <button class="btn sm" data-resend="1" data-mode="edit" data-hash="${esc(a.message_hash || "")}" data-id2="${esc(a.message_hash || a.id)}">إصلاح</button>` : "";
     return `<tr>
       <td>${fmtTs(a.ts)}</td><td>${esc(a.keyword || "—")}</td>
       <td title="${esc(a.text)}">${esc(String(a.text || "").slice(0, 60))}…</td>
-      <td>${pill}</td><td>${btns.join(" ") || "—"}</td>
+      <td>${pill}${ds}</td><td>${btns.join(" ") || "—"}</td>
       <td>${a.error ? `<span title="${esc(a.error)}" style="color:#ffb4b4">${esc(String(a.error).slice(0, 30))}…</span>` : "—"}</td>
-      <td>${resend}</td></tr>`;
+      <td>${resend}${repair}</td></tr>`;
   }).join("");
   $("alTable").innerHTML = "<thead><tr><th>الوقت</th><th>الكلمة</th><th>النص</th><th>الحالة</th><th>الأزرار</th><th>سبب الفشل</th><th></th></tr></thead><tbody>" + (rows || "<tr><td colspan='7'>لا تنبيهات</td></tr>") + "</tbody>";
   $("alPageInfo").textContent = `صفحة ${d.page} · الإجمالي ${fmtNum(d.total)}`;
@@ -724,12 +730,33 @@ async function loadAlertsStats() {
     `<span class="chip">ناجحة: <b>${fmtNum(bs.sent || 0)}</b></span>` +
     `<span class="chip">فاشلة: <b>${fmtNum(bs.failed || 0)}</b></span>` +
     `<span class="chip">بزر رسالة: <b>${fmtNum(bt.with_message_button || 0)}</b></span>` +
-    `<span class="chip">بزر مرسل: <b>${fmtNum(bt.with_user_button || 0)}</b></span>`;
+    `<span class="chip">بزر مرسل: <b>${fmtNum(bt.with_user_button || 0)}</b></span>` +
+    (d.delivery ? `<span class="chip">سُلّمت كاملة: <b>${fmtNum((d.delivery.by_state || {}).DELIVERED_FULL || 0)}</b></span>` +
+    `<span class="chip">فشل نهائي: <b>${fmtNum((d.delivery.by_state || {}).FAILED_FINAL || 0)}</b></span>` +
+    `<span class="chip">أزرار مسلّمة: <b>${fmtNum(d.delivery.buttons_delivered_total || 0)}</b></span>` : "") +
+    (d.banner && d.banner.show ? `<span class="chip" style="border-color:#ff7b7b;color:#ffb4b4">⚠️ ${esc(d.banner.reasons.join(" · "))}</span>` : "");
 }
 
 $("alPrev").addEventListener("click", () => { if (alPage > 1) { alPage--; loadAlerts().catch(() => {}); } });
 $("alNext").addEventListener("click", () => { alPage++; loadAlerts().catch(() => {}); });
 $("alStatusFilter").addEventListener("change", () => { alPage = 1; loadAlerts().catch(() => {}); });
+if ($("alDeliveryFilter")) $("alDeliveryFilter").addEventListener("change", () => { alPage = 1; loadAlerts().catch(() => {}); });
+
+function deliveryLabel(s) {
+  const map = { PLANNED: "مخطط", SENDING: "يُرسل", DELIVERED_FULL: "سُلّمت كاملة",
+    DELIVERED_PARTIAL: "سُلّمت جزئياً", HELD_NO_BOT: "منتظرة البوت",
+    RETRY_WAIT: "بانتظار إعادة", FAILED_FINAL: "فشل نهائي" };
+  return map[s] || s;
+}
+
+if ($("alRepairBtn")) $("alRepairBtn").addEventListener("click", async () => {
+  const go = await confirmModal("إصلاح التنبيهات المتدهورة (تعديل أزرار الرسائل المعروضة بدل إرسال نسخ جديدة)؟", "إصلاح");
+  if (!go) return;
+  const r = await api("/admin/api/alerts/repair", { method: "POST", body: { limit: 10 } });
+  if (r.ok && r.data.ok) toast(`✅ أُصلح ${r.data.repaired}/${r.data.total}`);
+  else toast(`❌ ${r.data && r.data.error || "فشل الإصلاح"}`, true);
+  loadAlerts().catch(() => {});
+});
 $("alRefresh").addEventListener("click", () => tabLoaders.alerts().catch(() => {}));
 
 $("alTestBtn").addEventListener("click", async () => {
@@ -761,10 +788,16 @@ $("alTable").addEventListener("click", async (ev) => {
   const btn = ev.target.closest("button[data-id2]");
   if (!btn) return;
   const id = btn.dataset.id2;
-  const go = await confirmModal("إعادة إرسال هذا التنبيه الفاشل إلى مجموعة الهدف؟", "إعادة إرسال");
+  const hash = btn.dataset.hash || "";
+  const mode = btn.dataset.mode || "resend";
+  if (!hash) { toast("لا يوجد مفتاح رسالة لهذا الصف", true); return; }
+  const go = await confirmModal(mode === "edit"
+    ? "إصلاح أزرار هذا التنبيه المعروض في القناة (تعديل اللوحة بلا نسخة جديدة)؟"
+    : "إعادة إرسال هذا التنبيه الفاشل إلى مجموعة الهدف؟",
+    mode === "edit" ? "إصلاح" : "إعادة إرسال");
   if (!go) return;
-  const r = await api("/admin/api/alerts/resend", { method: "POST", body: { hash: id } });
-  toast(r.ok && r.data.ok ? "✅ أُعيد الإرسال" : `❌ ${r.data.reason || r.data.error || "فشل"}`, !(r.ok && r.data.ok));
+  const r = await api("/admin/api/alerts/resend", { method: "POST", body: { hash, mode } });
+  toast(r.ok && r.data.ok ? `✅ ${mode === "edit" ? "أُصلحت الأزرار" : "أُعيد الإرسال"}` : `❌ ${r.data.reason || r.data.error || "فشل"}`, !(r.ok && r.data.ok));
   loadAlerts().catch(() => {});
 });
 
