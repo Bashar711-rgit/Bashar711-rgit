@@ -5008,6 +5008,76 @@ class EnhancedDatabase:
             logger.error(f"set_source_enabled error: {e}")
             return False
 
+    async def update_chat_profile(
+        self,
+        chat_id: int,
+        *,
+        chat_username: Optional[str] = None,
+        is_public: Optional[bool] = None,
+        invite_link: Optional[str] = None,
+        invite_checked_at: Optional[float] = None,
+    ) -> bool:
+        """v17.5 (أ2/أ3): بروفايل المحادثة على sources — يُحدَّث عند أول
+        رسالة ويُعتمد عليه عند فشل الحلّ الحيّ. لا يُنشئ صف مصدر جديد
+        (تحديث فقط — الإضافة تبقى من مسار الإدارة). chat_username يكتب
+        على العمود الموجود username دون مسح قيمة قائمة."""
+        sets: List[str] = []
+        params: List[Any] = []
+        if chat_username is not None and str(chat_username).strip():
+            sets.append("username = COALESCE(NULLIF(username, ''), ?)")
+            params.append(str(chat_username).strip()[:255])
+        if is_public is not None:
+            sets.append("is_public = ?")
+            params.append(1 if is_public else 0)
+        if invite_link is not None:
+            sets.append("invite_link = ?")
+            params.append(str(invite_link).strip()[:500])
+        if invite_checked_at is not None:
+            sets.append("invite_checked_at = ?")
+            params.append(float(invite_checked_at))
+        if not sets:
+            return False
+        params.append(int(chat_id))
+        try:
+            if self.db_type == "sqlite":
+                cursor = await self._execute(
+                    f"UPDATE sources SET {', '.join(sets)} WHERE chat_id = ?",
+                    tuple(params),
+                )
+                changed = cursor.rowcount or 0
+            else:
+                # ترجمة ? إلى $n بالترتيب (asyncpg لا يقبل ?)
+                counter = 0
+                pg_sets = []
+                for clause in sets:
+                    out_clause = ""
+                    for ch in clause:
+                        if ch == "?":
+                            counter += 1
+                            out_clause += f"${counter}"
+                        else:
+                            out_clause += ch
+                    pg_sets.append(out_clause)
+                counter += 1
+                result = await self._pool.execute(
+                    f"UPDATE sources SET {', '.join(pg_sets)} WHERE chat_id = ${counter}",
+                    *params,
+                )
+                try:
+                    parts = str(result).split()
+                    changed = int(parts[-1]) if parts and parts[-1].isdigit() else 0
+                except Exception:
+                    changed = 0
+            await self._commit()
+            try:
+                self.invalidate_sources_cache()
+            except Exception:
+                pass
+            return bool(changed)
+        except Exception as e:
+            logger.debug(f"update_chat_profile skipped: {type(e).__name__}: {str(e)[:120]}")
+            return False
+
     async def get_source(self, chat_id: int) -> Optional[Dict[str, Any]]:
         try:
             return await self._fetchone("SELECT * FROM sources WHERE chat_id = ?", (int(chat_id),))

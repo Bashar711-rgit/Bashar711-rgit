@@ -204,6 +204,46 @@ def _parse_group_input(raw: str) -> Tuple[Optional[int], Optional[str]]:
     return None, None
 
 
+# ══ v17.5 (أ5): تطبيع معرف المحادثة — دالة مشتركة (نفس تطبيع blocked_add) ══
+def normalize_chat_id(
+    chat_id: Any,
+    *,
+    broadcast: Optional[bool] = None,
+    megagroup: Optional[bool] = None,
+    entity_kind: str = "",
+) -> int:
+    """توحيد صيغة معرف المحادثة بصيغة Telethon كما تصل الأحداث:
+
+    * قنوات ومجموعات كبرى (broadcast/megagroup) → بادئة -100.
+    * مجموعات عادية → سالب بسيط.
+    * سالب قادم كما هو (صيغة -100… تبقى كما هي؛ سالب بسيط يبقى سالباً).
+    * موجب بلا معلومة نوع: إشارة البادئة -100 غير معروفة — المعامل
+      entity_kind يسمح للمستدعي بتزويد النوع (channel/supergroup) وإلا
+      تُطبق القاعدة المحافظة: -100 (الغالبية على تيليجرام اليوم) مع
+      تسجيل الشك من المستدعي.
+    """
+    cid = int(chat_id or 0)
+    if cid < 0:
+        return cid  # الصيغ السالبة تبقى كما هي (لا تعديل تلقائي للقديم)
+    if broadcast or megagroup or entity_kind.lower() in ("channel", "supergroup", "megagroup"):
+        return int(f"-100{cid}")
+    if entity_kind.lower() in ("group", "chat"):
+        return -cid
+    # موجب بلا معلومة نوع → القاعدة المحافظة الموثقة (worklog أ5)
+    return int(f"-100{cid}")
+
+
+def chat_id_alt_forms(chat_id: Any) -> Tuple[int, ...]:
+    """الصيغ البديلة المقبولة في البحث على sources (مواصفة أ5: يقبل
+    الصيغتين) — بصيغة Telethon وبصيغة bare المعرفة."""
+    s = str(int(chat_id or 0))
+    if s.startswith("-100"):
+        return (int(chat_id), int(s[4:]))
+    if s.startswith("-"):
+        return (int(chat_id), int(f"-100{abs(int(chat_id))}"))
+    return (int(chat_id), int(f"-100{int(chat_id)}"))
+
+
 async def _audit(db: Any, action: str, object_type: str = "",
                  object_id: str = "", old_value: str = "",
                  new_value: str = "", actor: Optional[str] = None,
@@ -973,7 +1013,16 @@ class DashboardAPI:
                 "added_by": s.get("added_by") or "",
             })
         return {"items": items, "allow_all": len(items) == 0,
-                "staleness_threshold_minutes": staleness_min}
+                "staleness_threshold_minutes": staleness_min,
+                # v17.5 (أ5): تقرير الصفوف المشتبه بها فقط — بلا تعديل تلقائي
+                # للصفوف القديمة (مواصفة أ5 صريحة). المشتبه: chat_id موجب
+                # (صيغة غير صالحة لمجموعة/قناة في صيغة الأحداث).
+                "normalize_suspects": [
+                    {"chat_id": int(s.get("chat_id") or 0),
+                     "title": _sanitize_detail(s.get("title") or "", 80),
+                     "note": "positive_chat_id_expected_negative"}
+                    for s in sources if int(s.get("chat_id") or 0) > 0
+                ][:20]}
 
     async def group_add(self, raw_input: str) -> Dict[str, Any]:
         chat_id, username = _parse_group_input(raw_input)
@@ -982,6 +1031,7 @@ class DashboardAPI:
                                            "note": "استخدم رابط t.me/username أو @username أو المعرف الرقمي (-100...)"})
         title = ""
         gtype = ""
+        _megagroup: Optional[bool] = None
         if chat_id is None:
             client = getattr(self.bot, "main_client", None)
             if client is None:
@@ -991,13 +1041,32 @@ class DashboardAPI:
                 chat_id = int(getattr(entity, "id", 0) or 0)
                 title = str(getattr(entity, "title", "") or username)
                 gtype = "channel" if getattr(entity, "broadcast", False) else "group"
+                _megagroup = bool(getattr(entity, "megagroup", False))
             except Exception as e:
                 raise DashboardHTTPError(400, {"error": f"resolve_failed:{type(e).__name__}"})
             if not chat_id:
                 raise DashboardHTTPError(400, {"error": "resolve_failed"})
-        if chat_id < 0:
-            chat_id = chat_id  # نحفظ بصيغة Telethon (-100...) كما تصل الأحداث
+        # v17.5 (أ5): السطر القديم «chat_id = chat_id» كان لا يفعل شيئاً —
+        # الآن نفس تطبيع blocked_add عبر الدالة المشتركة normalize_chat_id.
+        _broadcast_hint = gtype == "channel"
+        _chat_id_norm = normalize_chat_id(
+            chat_id,
+            broadcast=(_broadcast_hint if gtype else None),
+            megagroup=(_megagroup if _megagroup is not None else None),
+            entity_kind=gtype or ("supergroup" if (chat_id and chat_id > 0) else ""),
+        )
+        if _chat_id_norm != chat_id:
+            await _audit(self.db, "dashboard.group_add.normalize", "source",
+                         str(chat_id), new_value=str(_chat_id_norm))
+            chat_id = _chat_id_norm
+        # البحث في sources يقبل الصيغتين (مواصفة أ5)
         existing = await self.db.get_source(chat_id)
+        if existing is None:
+            for _alt in chat_id_alt_forms(chat_id):
+                if _alt != chat_id:
+                    existing = await self.db.get_source(_alt)
+                    if existing:
+                        break
         if existing:
             raise DashboardHTTPError(409, {"error": "already_exists"})
         ok = await self.db.add_source(chat_id, username=username or "",
