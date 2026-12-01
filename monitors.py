@@ -3484,7 +3484,7 @@ class EnhancedAccountMonitor:
                 pass
 
         # ══ (حزمة ج shadow): ماذا كان سيفعل المحرك الجديد — بلا إرسال ══
-        if _delivery_mode in ("shadow", "on") and _spec is not None:
+        if _delivery_mode == "shadow" and _spec is not None:
             try:
                 from alert_plan import (sender_button_candidates as _sbc,
                                         group_button_candidates as _gbc,
@@ -3550,16 +3550,61 @@ class EnhancedAccountMonitor:
                 logger.debug(f"planned insert skipped [{account_name}]: {type(_pl_err).__name__}")
 
         if alert_bot is not None and getattr(alert_bot, "enabled", False):
+            _receipt_v2 = None
             try:
-                _ok, _method, _reason = await alert_bot.send(
-                    data, analysis,
-                    msg_link=chat_info.get("msg_link"),
-                    group_link=chat_info.get("group_link"),
-                    chat_username=chat_username,
-                    sender_username=sender.get("username"),
-                    contact_target=sender_target,
-                    context=_ctx,
-                )
+                if _delivery_mode == "on" and _spec is not None:
+                    # ══ v17.5 (حزمة ج — ALERT_DELIVERY_V2=on): نقطة الدخول
+                    # الواحدة deliver_alert — السلّم (أ) Bot API ← (ب) عميل
+                    # البوت MTProto (داخليان في AlertBot.send) + ميزانيات
+                    # منفصلة + إيصالات + تحقق اللوحة الفعلية. shadow/off
+                    # يكملان النداء المباشر القديم حرفياً.
+                    from alert_delivery import (
+                        deliver_alert as _da,
+                        finalize_receipt as _fr,
+                        STATE_HELD_NO_BOT as _ST_HELD,
+                    )
+                    _receipt_v2 = await _da(
+                        _spec,
+                        alert_bot=alert_bot,
+                        data=data,
+                        analysis=analysis,
+                        send_kwargs=dict(
+                            msg_link=chat_info.get("msg_link"),
+                            group_link=chat_info.get("group_link"),
+                            chat_username=chat_username,
+                            sender_username=sender.get("username"),
+                            contact_target=sender_target,
+                            context=_ctx,
+                        ),
+                        db=self.db,
+                        account_name=account_name,
+                    )
+                    if _receipt_v2.ok:
+                        _ok, _method, _reason = True, "bot_delivery", ""
+                    elif _receipt_v2.state == _ST_HELD:
+                        # (مواصفة §5.5): الإمهال — الـoutbox يملك التسليم
+                        # لاحقاً (بأزرار كاملة عند عودة البوت أو متدهوراً).
+                        logger.info(
+                            f"[DELIVERY] hash={msg_hash} state=HELD_NO_BOT — "
+                            f"hold_ms={_receipt_v2.hold_ms} (outbox owns delivery)")
+                        return True
+                    else:
+                        await _fr(_receipt_v2, db=self.db, message_hash=msg_hash)
+                        _ok, _method, _reason = False, None, _receipt_v2.error_text
+                        logger.warning(
+                            f"AlertBot failed (delivery-v2 class={_receipt_v2.error_class}) "
+                            f"→ user-account fallback [{account_name}]")
+                        _delivery_log("RETRY", "bot_api", _receipt_v2.error_class)
+                else:
+                    _ok, _method, _reason = await alert_bot.send(
+                        data, analysis,
+                        msg_link=chat_info.get("msg_link"),
+                        group_link=chat_info.get("group_link"),
+                        chat_username=chat_username,
+                        sender_username=sender.get("username"),
+                        contact_target=sender_target,
+                        context=_ctx,
+                    )
                 if _ok:
                     logger.info(
                         f"🤖 Alert delivered via AlertBot [{account_name}] | "
@@ -3578,9 +3623,11 @@ class EnhancedAccountMonitor:
                             None, data, msg_hash, account_name, keyword, alert_text,
                             chat_id, sender_id, display_name, contact_method=_method,
                             button_message_url=_bmsg_v11, button_user_url=_busr_v11,
-                            bot_message_id=(data.get("_alert_message_id")
+                            bot_message_id=((_receipt_v2.bot_message_id if _receipt_v2 else None)
+                                            or data.get("_alert_message_id")
                                             or getattr(alert_bot, "last_alert_message_id", None)),
-                            buttons_delivered=(len(buttons) if buttons else 0),
+                            buttons_delivered=(_receipt_v2.buttons_delivered if _receipt_v2 is not None
+                                               else (len(buttons) if buttons else 0)),
                             final_transport="bot_api",
                         )
                     except Exception as _bot_rec_err:
@@ -3593,14 +3640,17 @@ class EnhancedAccountMonitor:
                             f"{type(_bot_rec_err).__name__}: {str(_bot_rec_err)[:150]} — NOT resending (v13 RC-2)"
                         )
                     return True
-                try:
-                    await self.db.mark_alert_dispatched(
-                        msg_hash, status="failed", error=str(_reason or "")[:300])
-                except Exception:
-                    pass
+                if _receipt_v2 is None:
+                    # (shadow/off فقط): سياسة النتيجة المجهولة القائمة —
+                    # في on التصنيف والسياسات تمت داخل deliver_alert.
+                    try:
+                        await self.db.mark_alert_dispatched(
+                            msg_hash, status="failed", error=str(_reason or "")[:300])
+                    except Exception:
+                        pass
                 _unk_reason = str(_reason or "")
                 _ui = getattr(self._bot_ref, "alert_ui_client", None) if self._bot_ref is not None else None
-                _policy = unknown_send_result_policy(_unk_reason, _ui is not None)
+                _policy = unknown_send_result_policy(_unk_reason, _ui is not None) if _receipt_v2 is None else "resend"
                 if _policy == "verify":
                     _expected = normalize_for_fingerprint(
                         visible_card_text(alert_text or ""))[:48]

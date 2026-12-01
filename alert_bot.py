@@ -1067,6 +1067,10 @@ class AlertBot:
         self.last_tier: Optional[str] = None
         # v11.5: message_id لآخر تنبيه ناجح عبر Bot API — يستخدمه الرد التعويضي F
         self.last_alert_message_id: Optional[int] = None
+        # v17.5 (مواصفة §5.6): اللوحة المسلّمة فعلاً من استجابة sendMessage
+        # (result.reply_markup.inline_keyboard) بدل المتوقعة — أساس التحقق
+        # الفعلي في الإيصالات.
+        self.last_delivered_keyboard: Optional[str] = None
         # v11.0: عميل البوت الحي (alert_ui.AlertBotClient) — طبقة إرسال
         # احتياطية بالأزرار عند فشل Bot API. يُربط من main.initialize.
         self._client: Any = None
@@ -1465,6 +1469,9 @@ class AlertBot:
         # leaves None (reply-fix runs unthreaded — reply_fix.py handles
         # None safely) and a Bot API delivery sets its own id below.
         self.last_alert_message_id = None
+        # v17.5 (مواصفة §5.6): إعادة ضبط اللوحة المسلّمة لكل استدعاء —
+        # نفس منطق F-08 (لا قيمة قديمة من تنبيه سابق).
+        self.last_delivered_keyboard = None
         # ══ v15.0: فحص عضوية استباقي قبل الإرسال ══
         # (طلب المالك: الأزرار فعّالة لكل تنبيه) — يكتشف فقدان العضوية
         # قبل أول تنبيه فاشل، ويطلق الإصلاح الفوري حالاً. TTL-driven:
@@ -1640,6 +1647,17 @@ class AlertBot:
                     ) or None
                 except Exception:
                     self.last_alert_message_id = None
+                # v17.5 (مواصفة §5.6): قراءة reply_markup من الاستجابة —
+                # الأزرار المسلّمة فعلاً (delivered_keyboard) لا المتوقعة.
+                try:
+                    _rm = ((body.get("result") or {}).get("reply_markup") or {})
+                    _kb_rows = _rm.get("inline_keyboard")
+                    self.last_delivered_keyboard = (
+                        json.dumps(_kb_rows, ensure_ascii=False, separators=(",", ":"))[:2000]
+                        if _kb_rows else None
+                    )
+                except Exception:
+                    self.last_delivered_keyboard = None
                 if self.last_alert_message_id is not None:
                     try:
                         data["_alert_message_id"] = self.last_alert_message_id
