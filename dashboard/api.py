@@ -66,6 +66,9 @@ OPS_KEY = "dashboard:ops"
 KEYWORDS_KEY = "dashboard:keywords_json"
 
 _ALERT_LOG_LIMIT = 20
+
+# v17.5 (حزمة هـ): آخر تشغيل لإصلاح المتدهور الجماعي — حد معدل 30 ث
+_repair_last_run: float = 0.0
 _AUDIT_LOG_LIMIT = 20
 _BLOCKED_LOG_LIMIT = 50
 _PEOPLE_LOG_LIMIT = 50
@@ -1116,6 +1119,20 @@ class DashboardAPI:
         if status in ("sent", "failed", "unknown"):
             where = "WHERE COALESCE(alert_status, 'unknown') = ?"
             params.append(status)
+        # v17.5 (حزمة هـ): فلتر حالة التسليم — سلسلة الوصول بالمواصفة §12
+        dstate = ""
+        try:
+            dstate = str((status or "").strip())
+        except Exception:
+            dstate = ""
+        # ملاحظة: dstate يُمرر من app.js عبر نفس باراميتر status ببادئة
+        # delivery: — لا تغيير في توقيع المسار.
+        if dstate.startswith("delivery:"):
+            dv = dstate.split(":", 1)[1].strip()
+            if dv in ("PLANNED", "SENDING", "DELIVERED_FULL", "DELIVERED_PARTIAL",
+                      "HELD_NO_BOT", "RETRY_WAIT", "FAILED_FINAL"):
+                where = "WHERE COALESCE(delivery_state, '') = ?"
+                params.append(dv)
         total = 0
         try:
             r = await self.db._fetchone(
@@ -1127,7 +1144,8 @@ class DashboardAPI:
         sql = (
             "SELECT id, timestamp, chat_id, sender_id, account_name, keyword, "
             "alert_text, decision, confidence, contact_method, alert_status, "
-            "notification_error, button_message_url, button_user_url "
+            "notification_error, button_message_url, button_user_url, "
+            "message_hash, delivery_state, final_transport, buttons_delivered, last_error_class "
             f"FROM alerts {where} ORDER BY timestamp DESC LIMIT ? OFFSET ?"
         )
         rows = await self.db._fetchall(sql, tuple(params + [_ALERT_LOG_LIMIT + 1, offset]))
@@ -1151,6 +1169,14 @@ class DashboardAPI:
                          if r.get("notification_error") else None,
                 "has_msg_button": bool(r.get("button_message_url")),
                 "has_user_button": bool(r.get("button_user_url")),
+                # v17.5 (حزمة هـ): حقول الإيصال الفعلية — المفتاح message_hash
+                # هو أساس إعادة الإرسال/الإصلاح (كان data-hash فارغاً دائماً).
+                "message_hash": r.get("message_hash"),
+                "delivery_state": r.get("delivery_state") or None,
+                "final_transport": r.get("final_transport") or None,
+                "buttons_delivered": (int(r.get("buttons_delivered") or 0)
+                                      if r.get("buttons_delivered") is not None else None),
+                "last_error_class": r.get("last_error_class") or None,
             })
         return {"items": items, "page": page, "has_more": has_more,
                 "total": total, "limit": _ALERT_LOG_LIMIT}
@@ -1221,6 +1247,20 @@ class DashboardAPI:
             out["target_group"] = getattr(_cfg(), "TARGET_GROUP_ID", None)
         except Exception:
             pass
+        # v17.5 (حزمة هـ): إحصاءات التسليم من الحقول الفعلية (delivery_state/
+        # buttons_delivered) — أعراف button_*_url تبقى للتوافق فقط.
+        try:
+            rows = await self.db._fetchall(
+                "SELECT COALESCE(delivery_state,'') AS ds, COUNT(*) AS c, "
+                "SUM(COALESCE(buttons_delivered, 0)) AS bd FROM alerts "
+                "WHERE delivery_state IS NOT NULL GROUP BY ds"
+            )
+            out["delivery"] = {
+                "by_state": {str(r["ds"]): int(r["c"]) for r in rows},
+                "buttons_delivered_total": int(sum(int(r["bd"] or 0) for r in rows)),
+            }
+        except Exception:
+            pass
         return out
 
     async def alert_test(self) -> Dict[str, Any]:
@@ -1238,34 +1278,256 @@ class DashboardAPI:
                      new_value=("ok" if ok else f"failed:{reason}"))
         return {"ok": bool(ok), "reason": str(reason or "")}
 
-    async def alert_resend(self, msg_hash: str) -> Dict[str, Any]:
+    # v17.5 (حزمة هـ): قفل لكل تنبيه — منع النقرتين المتزامنتين (مواصفة §11)
+    _resend_locks: Dict[str, float] = {}
+
+    def _acquire_resend_lock(self, h: str) -> bool:
+        now = time.time()
+        try:
+            for k, ts in list(self._resend_locks.items()):
+                if now - ts > 120:
+                    self._resend_locks.pop(k, None)
+        except Exception:
+            pass
+        if h in self._resend_locks and now - self._resend_locks[h] < 120:
+            return False
+        self._resend_locks[h] = now
+        return True
+
+    async def _rebuild_alert_spec(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        """إعادة تحليل (username والروابط) من alerts + sender_contacts +
+        sources — لا إعادة تشغيل القديم (مواصفة §7). يعيد dict جاهز
+        لاستدعاء alert_bot.send. القديم بلا spec_json يُبنى و يُوسم
+        reconstructed."""
+        h = str(row.get("message_hash") or "")
+        spec = None
+        try:
+            spec = await self.db.get_alert_spec(h)
+        except Exception:
+            spec = None
+        sender_id = int(row.get("sender_id") or 0)
+        chat_id = int(row.get("chat_id") or 0)
+        sender_username = str(row.get("sender_username") or "").strip()
+        chat_username = str(row.get("chat_username") or "").strip()
+        msg_link = str(row.get("msg_link") or "").strip()
+        group_link = str(row.get("group_link") or "").strip()
+        contact_url = str(row.get("sender_contact_url") or "").strip()
+        # إثراء من sender_contacts عند نقص username
+        if not sender_username and sender_id:
+            try:
+                sc = await self.db.get_sender_contact(sender_id)
+                if sc:
+                    sender_username = str(sc.get("username") or "").strip() or sender_username
+            except Exception:
+                pass
+        # إثراء من sources عند نقص chat_username
+        if not chat_username and chat_id:
+            try:
+                src = await self.db.get_source(chat_id)
+                if src:
+                    chat_username = str(src.get("username") or "").strip() or chat_username
+                    if not msg_link:
+                        mid = int(row.get("message_id") or 0)
+                        if mid and chat_username:
+                            from message_context import build_group_urls as _bgu
+                            _p, _ = _bgu({"chat_username": chat_username}, chat_id,
+                                         {"message_id": mid, "topic_id": int(row.get("topic_id") or 0)})
+                            msg_link = _p or msg_link
+            except Exception:
+                pass
+        # بناء روابط ناقصة من message_context (لا اختلاق)
+        if not msg_link and int(row.get("message_id") or 0) and chat_id:
+            try:
+                from message_context import build_group_urls as _bgu
+                _p, _fb = _bgu({"chat_username": chat_username}, chat_id,
+                               {"message_id": int(row.get("message_id") or 0),
+                                "topic_id": int(row.get("topic_id") or 0)})
+                msg_link = _p or _fb or msg_link
+            except Exception:
+                pass
+        if not contact_url and sender_id:
+            try:
+                from sender_resolver import sender_url_forms
+                u1, _u2 = sender_url_forms(sender_id)
+                contact_url = contact_url or (f"https://t.me/{sender_username}" if sender_username else u1)
+            except Exception:
+                pass
+        rebuilt = {
+            "message_hash": h,
+            "sender_id": sender_id,
+            "chat_id": chat_id,
+            "sender_username": sender_username,
+            "chat_username": chat_username,
+            "msg_link": msg_link or None,
+            "group_link": group_link or None,
+            "contact_url": contact_url or None,
+            "message_id": int(row.get("message_id") or 0),
+            "topic_id": int(row.get("topic_id") or 0),
+            "alert_text": str(row.get("alert_text") or ""),
+            "reconstructed": spec is None,
+        }
+        return rebuilt
+
+    async def alert_resend(self, msg_hash: str, mode: str = "resend") -> Dict[str, Any]:
         h = str(msg_hash or "").strip()
         if not h or len(h) > 80:
             raise DashboardHTTPError(400, {"error": "invalid_hash"})
+        mode = str(mode or "resend").strip().lower()
+        if mode not in ("edit", "resend"):
+            mode = "resend"
         row = await self.db._fetchone(
-            "SELECT alert_text, alert_status FROM alerts WHERE message_hash = ?", (h,)
+            "SELECT message_hash, alert_text, alert_status, delivery_state, "
+            "sender_id, chat_id, sender_username, chat_username, message_id, "
+            "topic_id, msg_link, group_link, sender_contact_url, bot_message_id, "
+            "timestamp FROM alerts WHERE message_hash = ?", (h,)
         )
         if not row:
             raise DashboardHTTPError(404, {"error": "alert_not_found"})
-        text = str(row.get("alert_text") or "").strip()
-        if not text:
-            raise DashboardHTTPError(400, {"error": "no_text_to_resend"})
+        if not bool(getattr(_cfg(), "ALERT_REPAIR_ENABLED", False)):
+            # العلم مطفأ → السلوك القديم حرفياً (إعادة نصية بسيطة)
+            text = str(row.get("alert_text") or "").strip()
+            if not text:
+                raise DashboardHTTPError(400, {"error": "no_text_to_resend"})
+            ab = getattr(self.bot, "alert_bot", None)
+            if ab is None or not bool(getattr(ab, "enabled", False)):
+                raise DashboardHTTPError(503, {"error": "alert_bot_disabled"})
+            try:
+                ok, reason = await ab.send_plain(text)
+            except Exception as e:
+                ok, reason = False, f"{type(e).__name__}: {_sanitize_detail(e, 120)}"
+            if ok:
+                try:
+                    await self.db.mark_alert_dispatched(h, status="sent",
+                                                        alerted_to="dashboard-resend")
+                except Exception:
+                    pass
+            await _audit(self.db, "dashboard.alert_resend", "alert", h,
+                         new_value=("ok" if ok else f"failed:{reason}"))
+            return {"ok": bool(ok), "reason": str(reason or ""), "mode": "legacy_plain"}
+
+        # ══ v17.5 (مواصفة §7): إعادة الإرسال/الإصلاح الحديثة ══
+        if not self._acquire_resend_lock(h):
+            raise DashboardHTTPError(429, {"error": "resend_in_progress"})
+        dstate = str(row.get("delivery_state") or "")
+        allowed_states = ("FAILED_FINAL", "DELIVERED_PARTIAL", "HELD_NO_BOT", "")
+        if mode == "edit" and not int(row.get("bot_message_id") or 0):
+            raise DashboardHTTPError(400, {"error": "no_bot_message_id",
+                                           "note": "لا يوجد إيصال message_id للتنبيه — استخدم mode=resend"})
+        if dstate not in allowed_states and mode == "edit":
+            # edit متاح للمتدهور فقط (توثيق حرفي §7)
+            raise DashboardHTTPError(409, {"error": "state_not_repairable",
+                                           "state": dstate or "unknown"})
         ab = getattr(self.bot, "alert_bot", None)
         if ab is None or not bool(getattr(ab, "enabled", False)):
             raise DashboardHTTPError(503, {"error": "alert_bot_disabled"})
+        rebuilt = await self._rebuild_alert_spec(row)
+        text = rebuilt["alert_text"]
+        if not text:
+            raise DashboardHTTPError(400, {"error": "no_text_to_resend"})
+        ok, reason, used_mode = False, "", mode
         try:
-            ok, reason = await ab.send_plain(text)
+            if mode == "edit" and int(row.get("bot_message_id") or 0):
+                # (مواصفة §5.7/§7): تعديل reply_markup بدل إرسال نسخة جديدة
+                from alert_bot import build_alert_buttons as _bab
+                kb = _bab(
+                    sender_id=rebuilt["sender_id"],
+                    sender_username=rebuilt["sender_username"] or None,
+                    msg_link=rebuilt["msg_link"],
+                    group_link=rebuilt["group_link"],
+                    contact_url=rebuilt["contact_url"],
+                )
+                kb = kb or []
+                status, body = await ab._post("editMessageReplyMarkup", {
+                    "chat_id": getattr(_cfg(), "TARGET_GROUP_ID", 0),
+                    "message_id": int(row.get("bot_message_id") or 0),
+                    "reply_markup": {"inline_keyboard": kb} if kb else None,
+                })
+                ok = bool(status == 200 and body.get("ok"))
+                reason = "" if ok else str((body.get("description") or ""))[:200]
+                used_mode = "edit"
+            else:
+                # mode=resend → عبر deliver_alert نفسه بوسم resend_of
+                from alert_plan import AlertSpec as _AS, ChatSpec as _CS, SenderSpec as _SS
+                _spec = _AS(
+                    message_hash=h + ":resend",
+                    chat=_CS(id=rebuilt["chat_id"], username=rebuilt["chat_username"],
+                             is_public=bool(rebuilt["chat_username"])),
+                    sender=_SS(id=rebuilt["sender_id"], type="user"),
+                    message_id=rebuilt["message_id"], topic_id=rebuilt["topic_id"],
+                    card_html=text, card_plain=text,
+                )
+                data_view = {
+                    "sender_id": rebuilt["sender_id"],
+                    "sender_username": rebuilt["sender_username"],
+                    "sender_usernames": [rebuilt["sender_username"]] if rebuilt["sender_username"] else None,
+                    "chat_id": rebuilt["chat_id"],
+                    "chat_username": rebuilt["chat_username"],
+                    "message_id": rebuilt["message_id"],
+                    "topic_id": rebuilt["topic_id"],
+                    "text": text,
+                    "_resend_of": h,
+                }
+                from alert_delivery import deliver_alert as _da
+                receipt = await _da(_spec, alert_bot=ab, data=data_view, analysis=None,
+                                    send_kwargs=dict(
+                                        msg_link=rebuilt["msg_link"],
+                                        group_link=rebuilt["group_link"],
+                                        chat_username=rebuilt["chat_username"],
+                                        sender_username=rebuilt["sender_username"] or None,
+                                    ),
+                                    db=self.db, account_name="dashboard-resend")
+                ok = bool(receipt.ok)
+                reason = receipt.error_text or receipt.error_class or ""
+                used_mode = "resend"
+                if ok:
+                    try:
+                        await self.db.finalize_alert_delivery(
+                            h, delivery_state="DELIVERED_FULL",
+                            final_transport="bot_api",
+                            bot_message_id=receipt.bot_message_id,
+                            buttons_delivered=receipt.buttons_delivered,
+                        )
+                    except Exception:
+                        pass
+        except DashboardHTTPError:
+            raise
         except Exception as e:
             ok, reason = False, f"{type(e).__name__}: {_sanitize_detail(e, 120)}"
-        if ok:
-            try:
-                await self.db.mark_alert_dispatched(h, status="sent",
-                                                    alerted_to="dashboard-resend")
-            except Exception:
-                pass
         await _audit(self.db, "dashboard.alert_resend", "alert", h,
-                     new_value=("ok" if ok else f"failed:{reason}"))
-        return {"ok": bool(ok), "reason": str(reason or "")}
+                     new_value=(f"ok:{used_mode}" if ok else f"failed:{used_mode}:{reason}"))
+        return {"ok": bool(ok), "reason": str(reason or ""), "mode": used_mode,
+                "reconstructed": bool(rebuilt.get("reconstructed")),
+                "delivery_state": dstate or None}
+
+    async def alerts_repair(self, limit: int = 10) -> Dict[str, Any]:
+        """v17.5 (مواصفة §7): زر «إصلاح المتدهور» جماعي — edit لصفوف
+        DELIVERED_PARTIAL/HELD_NO_BOT بbot_message_id، بحد معدل بسيط."""
+        try:
+            limit = max(1, min(int(limit or 10), 50))
+        except (TypeError, ValueError):
+            limit = 10
+        now = time.time()
+        global _repair_last_run
+        last = float(_repair_last_run or 0.0)
+        if now - last < 30:
+            raise DashboardHTTPError(429, {"error": "repair_rate_limited",
+                                           "retry_after_s": int(30 - (now - last))})
+        _repair_last_run = now
+        rows = await self.db.list_alerts_for_repair(limit=limit)
+        results = []
+        for r in rows:
+            h = str(r.get("message_hash") or "")
+            try:
+                res = await self.alert_resend(h, mode="edit")
+                results.append({"hash": h[:12], "ok": bool(res.get("ok"))})
+            except Exception as e:
+                results.append({"hash": h[:12], "ok": False,
+                                "error": type(e).__name__})
+        repaired = sum(1 for x in results if x.get("ok"))
+        await _audit(self.db, "dashboard.alerts_repair", "alert", "",
+                     new_value=f"repaired={repaired}/{len(results)}")
+        return {"ok": True, "repaired": repaired, "total": len(results),
+                "results": results}
 
     async def template_preview(self) -> Dict[str, Any]:
         """معاينة قالب التنبيه الموحد — بنفس دوال الإنتاج حرفياً (بلا إرسال)."""

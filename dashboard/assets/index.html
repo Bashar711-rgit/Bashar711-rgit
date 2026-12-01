@@ -278,7 +278,16 @@
       <div class="toolbar">
         <button id="alTestBtn" class="btn primary sm">إرسال تنبيه اختباري</button>
         <button id="alTemplateBtn" class="btn sm">معاينة القالب</button>
+        <button id="alRepairBtn" class="btn sm">إصلاح المتدهور</button>
         <button id="alRefresh" class="btn sm">تحديث</button>
+        <select id="alDeliveryFilter">
+          <option value="all">كل حالات التسليم</option>
+          <option value="DELIVERED_FULL">سُلّمت كاملة</option>
+          <option value="DELIVERED_PARTIAL">سُلّمت جزئياً</option>
+          <option value="HELD_NO_BOT">منتظرة البوت</option>
+          <option value="RETRY_WAIT">بانتظار إعادة</option>
+          <option value="FAILED_FINAL">فشل نهائي</option>
+        </select>
         <select id="alStatusFilter">
           <option value="all">كل الحالات</option>
           <option value="sent">الناجحة</option>
