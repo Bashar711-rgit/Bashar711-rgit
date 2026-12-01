@@ -1531,3 +1531,11 @@ PostgreSQL الدائمة: **عادت ومُثبتة** (اتصال + كتابة 
 ### النتيجة الكمية
 - **السويت الكاملة: 1440 اختباراً — 1387 ناجحاً، 53 فاشلاً = خط الأساس المعروف حرفياً (test_dashboard_v15_1 ×39 + v15_7 ×11 + v15_8 ×3) — صفر فشل جديد، و+90 اختباراً على أساس v17.1 (1350).**
 - درس مُوثق: «الملفات الجديدة خضراء» لا يُقاس إلا داخل السويت الكاملة — التشغيل الكامل شرط قبول كل حزمة قادمة.
+
+### هبوط v17.5 على main والإنتاج (التحقق الحي)
+- الدمج: main 833ff20 (merge --no-ff من feature/alert-delivery-v2 — 11 حزمة، 25 ملفاً، +4169 سطراً؛ نقطة رجوع: git revert -m 1 833ff20).
+- الرفع: main + الفرع على GitHub (dd9bd0b..833ff20).
+- النشر: Render autoDeploy srv-dbhptf0ae00c73ed9m7g (telegram-br7-7oyu.onrender.com) — build → update_in_progress → **live** خلال ~5 دقائق.
+- التحقق الحي: /health = ok + database ok + db_healthy true؛ /health/full: alert_delivery(enabled=True, available=True, membership_ok=True, outbox depth=0, banner نظيف) + restarts/version=17.5.0 — قسم المراقبة الجديد حي على الإنتاج.
+- الوضع التشغيلي على الإنتاج: ALERT_RECEIPTS_ENABLED=true (افتراضي) + ALERT_DELIVERY_V2=shadow (افتراضي) — الإيصالات والمراقبة حية والإرسال عبر السلّم القديم حرفياً حتى يقلب المالك ALERT_DELIVERY_V2=on (سويتش واحد في بيئة Render؛ التراجع = إعادته shadow).
+- ملاحظة: عنوان render.yaml القديم telegram-bot.onrender.com خدمة أخرى معلقة من المالك — الخدمة الحية هي telegram-br7-7oyu.onrender.com.
