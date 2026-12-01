@@ -208,6 +208,7 @@ from task_util import spawn_bg  # noqa: E402
 # يقرر (username ← user_id ← لا شيء) ويستخدم الاسم والزر نفس selected_url.
 from contact_target import (  # noqa: E402
     CARD_NAME_PREFIX,
+    CHAT_ID_LABEL,
     ID_UNKNOWN_TEXT,
     MSG_LINK_LABEL,
     MSG_TEXT_LABEL,
@@ -243,6 +244,7 @@ from message_context import (  # noqa: E402
     get_contact_callback_prefix as _contact_cb_prefix,
     inject_topic as _mc_inject_topic,
     is_active_username as _mc_is_active_username,
+    is_forbidden_identity_name as _mc_is_forbidden_identity_name,
     parse_tme_message_link as _mc_parse_tme_link,
 )
 
@@ -260,9 +262,10 @@ MSG_LINK_UNAVAILABLE = "غير متاح"  # محتفظ به للتوافق ال�
 # نصوص أزرار اللوحة — صف واحد بالترتيب الحرفي للمواصفة:
 #     v11.6:  [ مراسلة ] [ عرض الرسالة ]
 #     v14.9.2 (مواصفة الصورة المرجعية): [ @username ] [ جروب ]
-BTN_CONTACT = "مراسلة"   # بلا username فقط (زر tg:// أو وسيلة وصول بديلة)
-BTN_VIEW = "عرض الرسالة"  # محتفظ به للتوافق الخلفي — لم يعد يُبنى (v16.5.0)
-BTN_GROUP = "جروب"        # زر القروب — يفتح الرسالة داخل القروب (v16.5.0)
+#     v17.2 (الميزة الإلزامية — مواصفة المالك): [ عرض الرسالة ] [ مراسلة ]
+BTN_CONTACT = "مراسلة"   # زر المراسلة — تسمية ثابتة لا تعتمد على اسم المرسل
+BTN_VIEW = "عرض الرسالة"  # زر رابط الرسالة الأصلية — التسمية المعتمدة v17.2
+BTN_GROUP = "جروب"        # تسمية تاريخية — تصنيف اللوغ/توافق الاختبارات فقط
 
 # أخطاء زر tg://user — يُعاد الإرسال بالمرشّح التالي من contact_candidates،
 # وإن نُفدت المرشّحات يُحذف زر «مراسلة» (بقية الأزرار تبقى، ورابط الاسم
@@ -360,29 +363,33 @@ def build_alert_buttons(
     group_url_fallback: Optional[str] = None,
     force_contact_callback: bool = False,
 ) -> List[List[Dict[str, Any]]]:
-    """══ الدالة المركزية الوحيدة لبناء أزرار التنبيه (v17.1 — مواصفة المالك) ══
+    """══ الدالة المركزية الوحيدة لبناء أزرار التنبيه (v17.2 — مواصفة المالك) ══
 
-    صف واحد بالتخطيط المرجعي:
+    صف واحد بالتخطيط المعتمد (الميزة الإلزامية v17.2):
 
-        [ @username | الاسم | مراسلة ] [ جروب ]
+        [ عرض الرسالة ] [ مراسلة ]
 
-    * زر المرسل — الخطوة 2 (المواصفة v17.1): الرابط من contact_candidates
-      حصراً (message_context — المصدر الوحيد)، وأول مرشّح يُستخدم:
-        1. username نشط صالح → https://t.me/{u} (تسمية «@username»)
-        2. sender_id>0 → tg://user?id={sid} (تسمية الاسم/«مراسلة») — يُسلّم
-           عبر مسار MTProto-first القائم؛ Bot API وحده قد يرفضه
-           BUTTON_USER_* فيتقدّم سلّم الإرسال للمرشّح التالي
-        3. sender_id>0 → tg://openmessage?user_id={sid}
+    * زر «مراسلة» — الخطوة 2: الرابط من contact_candidates حصراً (الدالة
+      المركزية build_sender_contact_url في message_context — المصدر الوحيد)،
+      وأول مرشّح يُستخدم:
+        1. username نشط صالح → https://t.me/{u}
+        2. sender_id>0 → tg://user?id={sid} — يُسلّم عبر مسار MTProto-first
+           القائم؛ Bot API وحده قد يرفضه BUTTON_USER_* فيتقدّم سلّم الإرسال
+           للمرشّح التالي
+        3. sender_id>0 → tg://openmessage?user_id={sid} — صيغة غير مضمونة
+           (مواصفة المالك v17.2) — مرشّح احتياطي أخير لا ضمانة
         4. محذوف/مخفي/بلا معرّف → لا مرشّح — ويظهر **زر callback الاحتياطي
            «مراسلة»** (خطوة 4) إن وُجد معرّف مستخدم: عند الضغط يرد البوت
            بالمتاح (يوزرنيم، ID، رابط الرسالة).
+      التسمية «مراسلة» ثابتة دائماً — لا تعتمد على اسم المرسل الظاهر (قد
+      يكون حرفاً واحداً أو مختصراً أو غير متوفر) — الميزة الإلزامية v17.2.
       force_contact_callback=True بعد نُفد مرشّحات المراسلة كلها عند رفض
       BUTTON_USER_* — يُحذف زر المراسلة (URL) فقط ويحلّ مكانه زر callback
       الاحتياطي (مواصفة المالك: يتقدّم السلّم ثم يحذف زر المراسلة فقط ثم
       callback) — بقية الأزرار تبقى.
     * group_url_fallback: محجوز لسلّم إرسال AlertBot عند BUTTON_URL_INVALID
       (الخطوة 4) — ليس وجهة زر هنا أبداً؛ الزر يُبنى من msg_link حصراً.
-    * زر القروب — الخطوة 3 (المواصفة v17.1): رابط الرسالة الحقيقي حصراً —
+    * زر «عرض الرسالة» — الخطوة 3: رابط الرسالة الأصلية حصراً —
       t.me/{u}/{id} أو t.me/c/{inner}/{id}[/{topic}] — يفتح المجموعة
       **ويقفز إلى الرسالة نفسها** (نفس وجهة سطر «رابط الرساله» في
       البطاقة — الرابط في الزر = الرابط في النص).
@@ -390,7 +397,7 @@ def build_alert_buttons(
       (group_link — دعوة/username/t.me/c/{inner}) بدل الحذف، ويُسجّل
       group_link=root؛ ويُحذف الزر فقط إن لم يوجد أي رابط إطلاقاً.
     * include_user_button=False بعد رفض مرشّحات المراسلة كلها بدون callback
-      — يُسقط زر المرسل فقط ويبقى زر القروب.
+      — يُسقط زر «مراسلة» فقط ويبقى زر «عرض الرسالة».
     * copy_text: معامل محفوظ للتوافق الخلفي (v10.9.1) — مُتجاهَل منذ v11.1.
     * كل رابط يُتحقق من شكله قبل قرار الزر (is_safe_button_url) — الرابط
       المشوّه = غير موجود، والزر المكرر (نص، رابط) يُزال.
@@ -407,7 +414,12 @@ def build_alert_buttons(
     except Exception:
         sid = 0
 
-    # ══ 1) زر المرسل — مرشّحو contact_candidates (المصدر الوحيد) ══
+    # ══ 1) زر المراسلة — مرشّحو contact_candidates (المصدر الوحيد) ══
+    #    v17.2 (الميزة الإلزامية): التسمية «مراسلة» ثابتة دائماً — لا تعتمد
+    #    على اسم المرسل الظاهر إطلاقاً (قد يكون حرفاً واحداً أو مختصراً أو
+    #    غير متوفر)؛ الرابط من الدالة المركزية build_sender_contact_url
+    #    (عبر contact_candidates) لا من اسم المرسل المعروض.
+    contact_btn: Optional[Dict[str, Any]] = None
     if include_user_button:
         cands: List[str] = []
         if contact_candidates is not None:
@@ -425,13 +437,7 @@ def build_alert_buttons(
             if is_safe_button_url(cand):
                 url = cand
         if url:
-            # التسمية: المرشّح username → «@username»؛ غير ذلك اسم المرسل
-            # الظاهر أو «مراسلة» (بلا اسم إطلاقاً).
-            if username and url == f"{_TG_URL}{username}":
-                _label = f"@{username}"
-            else:
-                _label = str(sender_name or "").strip() or BTN_CONTACT
-            row.append({"text": _label[:64], "url": url})
+            contact_btn = {"text": BTN_CONTACT, "url": url}
         elif (
             (force_contact_callback or not cands)
             and sid > 0
@@ -442,26 +448,27 @@ def build_alert_buttons(
             # (يوزرنيم، ID، رابط الرسالة) — handler في alert_ui.
             # المرسل المخفي (هوية قناة) بلا زر إطلاقاً (مواصفة 2-3: يُحذف —
             # معرّفه ليس معرّف مستخدم قابل للمراسلة).
-            row.append({
+            contact_btn = {
                 "text": BTN_CONTACT,
                 "callback_data": f"{_contact_cb_prefix()}{sid}",
-            })
+            }
 
-    # ══ 2) زر القروب — رابط الرسالة الحقيقي حصراً (الخطوة 3) ══
+    # ══ 2) زر عرض الرسالة — رابط الرسالة الأصلية حصراً (الخطوة 3) ══
     #    نفس الرابط المعروض في سطر «رابط الرساله :» — الرابط في الزر =
-    #    الرابط في النص.
+    #    الرابط في النص. v17.2: التسمية المعتمدة «عرض الرسالة».
     #    v17.1 (تحديث المالك): غياب msg_id صالح → جذر القروب بدل الحذف
     #    (group_link=root)؛ الحذف فقط إن لم يوجد أي رابط إطلاقاً.
     #    v16.3.0: كل رابط يُتحقق من شكله قبل قرار الزر — الرابط المشوّه
     #    = غير موجود، فلا يصل السلك رابط ميت يرفضه Bot API مع الحمولة
     #    كلها (BUTTON_URL_INVALID) أبداً.
+    view_btn: Optional[Dict[str, Any]] = None
     msg_url = str(msg_link or "").strip()
     if msg_url in ("", "#"):
         msg_url = ""
     if msg_url and not is_safe_button_url(msg_url):
         msg_url = ""
     if msg_url:
-        row.append({"text": BTN_GROUP, "url": msg_url})
+        view_btn = {"text": BTN_VIEW, "url": msg_url}
     else:
         # v17.1: جذر القروب بدل الحذف — دعوة/username/t.me/c/{inner}
         # من message_context حصراً (group_link الوارد من build_alert_html
@@ -470,7 +477,12 @@ def build_alert_buttons(
         if _root_url in ("", "#"):
             _root_url = ""
         if _root_url and is_safe_button_url(_root_url):
-            row.append({"text": BTN_GROUP, "url": _root_url})
+            view_btn = {"text": BTN_VIEW, "url": _root_url}
+
+    # ══ الترتيب المعتمد (الميزة الإلزامية v17.2): [عرض الرسالة] [مراسلة] ══
+    for _b in (view_btn, contact_btn):
+        if _b:
+            row.append(_b)
 
     # v16.3.0: منع تكرار الأزرار (نص، رابط/callback) — أي مسار إعادة بناء/
     # إعادة إرسال يمر من هنا فلا يتضاعف زر مهما كان مصدر التكرار.
@@ -670,7 +682,9 @@ def _emit_alert_log(
         try:
             for _row in (built.get("buttons") or []):
                 for _b in (_row or []):
-                    if str((_b or {}).get("text") or "") == BTN_GROUP:
+                    # v17.2: زر «عرض الرسالة» (التسمية المعتمدة) أو «جروب»
+                    # (تسمية تاريخية في بطاقات قديمة) — نفس الوجهة.
+                    if str((_b or {}).get("text") or "") in (BTN_VIEW, BTN_GROUP):
                         _group_btn_url = str((_b or {}).get("url") or "").strip()
                         break
                 if _group_btn_url:
@@ -828,6 +842,13 @@ def build_alert_html(
                 username = _c
                 break
 
+    # ══ v17.2 (الميزة الإلزامية): أسماء جهات الإرسال/الاستقبال (S_boot/B_Bot)
+    # ليست بيانات الرسالة الأصلية ولا اسم مرسل أصلي — لا تُعرض ترويسةً ولا
+    # بيانات معروضة ولا تُبنى منها روابط مراسلة (لا خلط قناة الاستقبال
+    # بالمرسل الأصلي — المصدر: هوية القناة/البوت تتسرب عبر بيانات المرسل).
+    if _mc_is_forbidden_identity_name(username):
+        username = ""
+
     # ── v11.2: ContactTarget — الحل المركزي الوحيد لرابط المرسل (spec #7/#8) ──
     # الطرق الثلاث تُبنى هنا داخلياً عند عدم تمرير هدف جاهز من monitors
     # (المرسل هناك قد حلّ عبر nav resolver: حدث ← كاش الكيانات ← DB).
@@ -858,9 +879,27 @@ def build_alert_html(
         or (target.display_name or "").strip()
         or "مرسل غير محدد"
     )
+    # v17.2: أسماء جهات الإرسال/الاستقبال لا تُعرض كاسم المرسل الأصلي —
+    # والاسم الظاهر بلا username يبقى الاسم والID بصورة طبيعية (بلا قيم
+    # وهمية @None/@Unknown).
+    if _mc_is_forbidden_identity_name(display):
+        display = ""
     if len(display) > 128:
         display = display[:127] + "…"
-    header_name = f"@{username}" if username else display
+    display = display.strip() or "مرسل غير محدد"
+    # v17.2 (الميزة الإلزامية): حفظ وعرض الاسم + Username إن وجد — بلا
+    # إخفاء الاسم عند وجود يوزرنيم؛ بلا username → الاسم فقط، وبلا اسم
+    # → @username فقط، وبلا الاثنين → «مرسل غير محدد» (بلا قيم وهمية).
+    # اليوزرنيم يُعرض فقط بشكله الصالح (المواصفة 7: يوزرنيم غير صالح لا
+    # يُعرض — لا قيم مضللة) — نفس regex الموحد.
+    if username and _mc_is_active_username(username) \
+            and display != "مرسل غير محدد" \
+            and display.lstrip("@").lower() != username.lower():
+        header_name = f"{display} — @{username}"
+    elif username and _mc_is_active_username(username):
+        header_name = f"@{username}"
+    else:
+        header_name = display
 
     # ── سطرا البطاقة (v14.9.3 — الصيغة المرجعية حرفياً) ──
     #     👤 {الاسم الظاهر}          ← الاسم نفسه رابط (username ← tg://user)
@@ -879,6 +918,18 @@ def build_alert_html(
         contact_method = "text_only"
     id_value = f"ID {sender_id}" if sender_id > 0 else ID_UNKNOWN_TEXT
     id_line = f"\n{SENDER_ID_LABEL}{id_value}"
+
+    # ══ v17.2 (الميزة الإلزامية): سطر معرف المجموعة/القناة التي وردت منها
+    # الرسالة — قيمة حقيقية فقط؛ بلا معرف → لا سطر (لا اختلاق معرفات).
+    try:
+        _cid_raw = data.get("chat_id")
+        _cid = int(_cid_raw) if _cid_raw is not None else 0
+    except Exception:
+        _cid = 0
+    chat_id_line = (
+        f"\n{CHAT_ID_LABEL}{InputSanitizer.escape_html(str(_cid))}"
+        if _cid != 0 else ""
+    )
 
     # ── سطر «🏷 قاعدة» (ميزة محرك القواعد) — عند وجوده فقط ──
     rule_tag = (analysis or {}).get("rule_tag") if isinstance(analysis, dict) else None
@@ -924,7 +975,7 @@ def build_alert_html(
     # ── قسم نص الرسالة — النص الأصلي كما ورد (الأسطر واللغة والرموز
     # والروابط)، مهرباً HTML فقط كي لا تُفسد وسوم المستخدم الشكل. الحاجز
     # الوحيد: حد تيليجرام 4096 للرسالة كلها (قص مع "…" وتحذير لوج).
-    header = f"{CARD_NAME_PREFIX}{sender_html}{id_line}"
+    header = f"{CARD_NAME_PREFIX}{sender_html}{id_line}{chat_id_line}"
     msg_label = f"\n{MSG_TEXT_LABEL}\n"
     link_line = f"\n{MSG_LINK_LABEL}{InputSanitizer.escape_html(link)}" if link else ""
 
@@ -959,7 +1010,8 @@ def build_alert_html(
                 _cn = _mc_clean_username(_ru.get("username"))
             else:
                 _cn = _mc_clean_username(getattr(_ru, "username", None))
-            if _cn and _cn != username and _cn not in _cand_usernames:
+            if _cn and _cn != username and _cn not in _cand_usernames \
+                    and not _mc_is_forbidden_identity_name(_cn):
                 _cand_usernames.append(_cn)
     except Exception:
         pass
@@ -990,6 +1042,9 @@ def build_alert_html(
         "contact_method": contact_method,
         "msg_link": link or None,
         "display": display,
+        # v17.2: الاسم النهائي المعتمد (الاسم + « — @username») — يُمرّر
+        # لمسار MTProto الاحتياطي (build_alert_entity_pack) لتوحيد الترويسة.
+        "header_name": header_name,
         "contact_target": target,
     }
 
@@ -1490,12 +1545,13 @@ class AlertBot:
                 _tgt = built.get("contact_target")
                 _rule = (analysis or {}).get("rule_tag") if isinstance(analysis, dict) else None
                 _pack = build_alert_entity_pack(
-                    built.get("display") or "",
+                    built.get("header_name") or built.get("display") or "",
                     str(data.get("text") or ""),
                     _tgt,
                     rule_tag=_rule,
                     sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
                     msg_link=built.get("msg_link"),
+                    chat_id=(data or {}).get("chat_id"),
                 )
                 # حزمة الإصلاح الذاتي — إن أُسقط كيان tg://user من الخادم
                 # (البوت لا يعرف المرسل) يُعدَّل التنبيه برابط الرسالة المصدر
@@ -1504,13 +1560,14 @@ class AlertBot:
                 _heal_url = str(built.get("msg_link") or "").strip()
                 if _heal_url and _heal_url != "#":
                     _hpack = build_alert_entity_pack(
-                        built.get("display") or "",
+                        built.get("header_name") or built.get("display") or "",
                         str(data.get("text") or ""),
                         _tgt,
                         rule_tag=_rule,
                         name_url_override=_heal_url,
                         sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
                         msg_link=built.get("msg_link"),
+                        chat_id=(data or {}).get("chat_id"),
                     )
                     _heal_pack = (_hpack["plain_text"], _hpack.get("formatting_entities"))
                 if await self._client.send_buttons(
@@ -1815,12 +1872,13 @@ class AlertBot:
                     # ورابط الرسالة يمرران ليبنا سطرا «المرسل : ID» و
                     # «رابط الرساله» في مسار MTProto الاحتياطي أيضاً.
                     _pack = build_alert_entity_pack(
-                        built.get("display") or "",
+                        built.get("header_name") or built.get("display") or "",
                         str(data.get("text") or ""),
                         _tgt,
                         rule_tag=_rule,
                         sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
                         msg_link=built.get("msg_link"),
+                        chat_id=(data or {}).get("chat_id"),
                     )
                     # v11.3: حزمة الإصلاح الذاتي — إن أُسقط كيان tg://user
                     # من الخادم (البوت لا يعرف المرسل) يُعدَّل التنبيه
@@ -1829,13 +1887,14 @@ class AlertBot:
                     _heal_url = str(built.get("msg_link") or "").strip()
                     if _heal_url and _heal_url != "#":
                         _hpack = build_alert_entity_pack(
-                            built.get("display") or "",
+                            built.get("header_name") or built.get("display") or "",
                             str(data.get("text") or ""),
                             _tgt,
                             rule_tag=_rule,
                             name_url_override=_heal_url,
                             sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
                             msg_link=built.get("msg_link"),
+                            chat_id=(data or {}).get("chat_id"),
                         )
                         _heal_pack = (_hpack["plain_text"], _hpack.get("formatting_entities"))
                     if await self._client.send_buttons(

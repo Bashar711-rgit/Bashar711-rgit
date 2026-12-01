@@ -219,9 +219,9 @@ class TestClickableName:
         built = build_alert_html(_data())
         t = built["contact_target"]
         name_url = built["text"].split('href="')[1].split('"')[0]
-        # زر المرسل بلا username يُسمّى باسم الظاهر في البطاقة
+        # v17.2: زر «مراسلة» بتسمية ثابتة (لا يعتمد على اسم الظاهر)
         button_url = next(
-            b["url"] for b in built["buttons"][0] if b["text"] == "نواف محمد"
+            b["url"] for b in built["buttons"][0] if b["text"] == "مراسلة"
         )
         assert name_url == t.user_id_url
         assert button_url == f"tg://user?id={SENDER_ID}"
@@ -300,12 +300,13 @@ class TestContactButton:
         فقط للمحذوف/بلا مرشّحات."""
         built = build_alert_html(_data())
         row = built["buttons"][0]
-        assert {"text": "نواف محمد", "url": f"tg://user?id={SENDER_ID}"} in row
+        # v17.2: تسمية «مراسلة» ثابتة — الرابط tg://user?id (MTProto-first)
+        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in row
 
     def test_button_with_username(self):
         built = build_alert_html(_data(sender_username="@iesk1"))
         row = built["buttons"][0]
-        assert {"text": "@iesk1", "url": "https://t.me/iesk1"} in row  # v14.9.2
+        assert {"text": "مراسلة", "url": "https://t.me/iesk1"} in row  # v17.2
 
     def test_channel_gets_no_contact_button(self):
         """spec #18: قناة بلا username → لا زر مراسلة (لا روابط وهمية)."""
@@ -329,7 +330,7 @@ class TestContactButton:
         rows = build_alert_buttons(sender_id=SENDER_ID,
                                    msg_link="https://t.me/g/1",
                                    include_user_button=False)
-        assert [b["text"] for b in rows[0]] == ["جروب"]
+        assert [b["text"] for b in rows[0]] == ["عرض الرسالة"]  # v17.2
         assert rows[0][0]["url"] == "https://t.me/g/1"
 
     def test_sender_mention_v2_contract_preserved(self):
@@ -376,8 +377,8 @@ class TestAlertBotSend:
         assert ok is True and method == "username" and reason == ""
         sent = bot.calls[0]["payload"]
         assert sent["parse_mode"] == "HTML"
-        # لا رابط خام في النص الظاهر (داخل href فقط) — v14.9.3 مع @username
-        assert sent["text"].startswith("👤 <a href=\"https://t.me/iesk1\">@iesk1</a>\nالمرسل : ID 5601276336\n")
+        # v17.2: الاسم المعروض + Username معاً (بلا إخفاء الاسم)
+        assert sent["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\nالمرسل : ID 5601276336\n")
 
     @pytest.mark.asyncio
     async def test_send_user_id_button_without_username(self):
@@ -387,8 +388,8 @@ class TestAlertBotSend:
         ok, method, _ = await bot.send(_data())
         assert ok is True and method == "mention_button"
         row = bot.calls[0]["payload"]["reply_markup"]["inline_keyboard"][0]
-        # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
-        assert {"text": "نواف محمد", "url": f"tg://user?id={SENDER_ID}"} in row
+        # v17.2: رابط الزر tg://user?id (المرشّح الأول) بتسمية «مراسلة» ثابتة
+        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in row
 
     @pytest.mark.asyncio
     async def test_privacy_rejection_advances_to_next_candidate(self):
@@ -401,7 +402,7 @@ class TestAlertBotSend:
         ok, method, _ = await bot.send(_data())
         assert ok is True and method == "mention_button"
         row = bot.calls[1]["payload"]["reply_markup"]["inline_keyboard"][0]
-        assert {"text": "نواف محمد",
+        assert {"text": "مراسلة",
                 "url": f"tg://openmessage?user_id={SENDER_ID}"} in row
 
     @pytest.mark.asyncio
@@ -429,7 +430,8 @@ class TestAlertBotSend:
         )
         # النص الظاهر في الطبقة الاحتياطية يطابق القالب (بلا وسوم HTML)
         # v14.9.3: 👤 ثم الاسم ثم «المرسل : ID» ثم «نص الرساله :» ثم النص
-        assert call["text"].startswith("👤 نواف محمد\nالمرسل : ID 5601276336\nنص الرساله :\n")
+        # v17.2: سطر معرف المحادثة في مسار MTProto الاحتياطي أيضاً
+        assert call["text"].startswith("👤 نواف محمد\nالمرسل : ID 5601276336\nالمحادثة : -100111222333\nنص الرساله :\n")
 
     @pytest.mark.asyncio
     async def test_no_token_safe_fallback(self):
@@ -443,7 +445,7 @@ class TestAlertBotSend:
         """spec #21: الصورة optional — فشلها لا يمنع الاسم ولا الزر."""
         built = build_alert_html(_data(sender_photo_available=False))
         assert built["text"].startswith("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\nالمرسل : ID")
-        assert "نواف محمد" in [b["text"] for b in built["buttons"][0]]
+        assert "مراسلة" in [b["text"] for b in built["buttons"][0]]  # v17.2
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -598,9 +600,9 @@ class TestSpecTenCases:
         """Test 1: username=@iesk1 + user_id → اسم clickable + زر موجود."""
         built = build_alert_html(_data(sender_id=123456789, sender_username="@iesk1"))
         assert 'href="https://t.me/iesk1"' in built["text"]
-        assert {"text": "@iesk1", "url": "https://t.me/iesk1"} in built["buttons"][0]  # v14.9.2
-        # v14.9.3: الاسم الظاهر = @username وهو رابط (الصيغة المرجعية الموحدة)
-        assert built["text"].startswith("👤 <a href=\"https://t.me/iesk1\">@iesk1</a>\nالمرسل : ID 123456789\n")
+        assert {"text": "مراسلة", "url": "https://t.me/iesk1"} in built["buttons"][0]  # v17.2
+        # v17.2: الاسم الظاهر + @username معاً والرابط t.me
+        assert built["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\nالمرسل : ID 123456789\n")
 
     def test_case2_no_username_uid_5601276336(self):
         """Test 2: username=None + user_id=5601276336 → clickable عبر user_id."""
@@ -655,7 +657,7 @@ class TestSpecTenCases:
         built = build_alert_html(_data(sender_photo_available=False,
                                        sender_is_deleted=False))
         assert built["contact_method"] == "mention_button"
-        assert "نواف محمد" in [b["text"] for b in built["buttons"][0]]
+        assert "مراسلة" in [b["text"] for b in built["buttons"][0]]  # v17.2
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -775,11 +777,13 @@ class TestFinalTemplate:
         [زر المرسل (الاسم الظاهر)][جروب]."""
         built = build_alert_html(_data())
         expected_head = ("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>"
-                         "\nالمرسل : ID 5601276336\nنص الرساله :\nنص الرسالة الأصلي"
+                         "\nالمرسل : ID 5601276336"
+                         "\nالمحادثة : -100111222333"  # v17.2: معرف المحادثة
+                         "\nنص الرساله :\nنص الرسالة الأصلي"
                          "\nرابط الرساله : https://t.me/c/111222333/4242")
         assert built["text"] == expected_head
         assert [[b["text"] for b in row] for row in built["buttons"]] == [
-            ["نواف محمد", "جروب"]  # v14.9.3: زر المرسل باسمه الظاهر
+            ["عرض الرسالة", "مراسلة"]  # v17.2: التخطيط المعتمد
         ]
 
     def test_monitor_build_alert_uses_same_target(self):
@@ -797,11 +801,11 @@ class TestFinalTemplate:
         text, buttons = m._build_alert(sender, chat, "واجب", "النص", {},
                                        contact_target=target)
         assert text == ("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n"
-                        "المرسل : ID 5601276336\nنص الرساله :\nالنص"
+                        "المرسل : ID 5601276336\nالمحادثة : -100111222333\nنص الرساله :\nالنص"
                         "\nرابط الرساله : https://t.me/c/111222333/4242")
         # v14.9.3 + v16.5.0: نفس اللوحة لكل المسارات (زر المرسل باسمه الظاهر ← جروب برابط الرسالة)
         assert buttons == [[
-            # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
-            {"text": "نواف محمد", "url": f"tg://user?id={SENDER_ID}"},
-            {"text": "جروب", "url": "https://t.me/c/111222333/4242"},
+            # v17.2: [ عرض الرسالة ] [ مراسلة ] — مرشّح المعرّف tg://user?id
+            {"text": "عرض الرسالة", "url": "https://t.me/c/111222333/4242"},
+            {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"},
         ]]

@@ -78,15 +78,18 @@ def _visible(text: str) -> str:
 def _assert_template_contract(text: str, *, username: str = None,
                               name: str = None, body: str = None,
                               sender_id: Any = None) -> None:
-    """العقد الحرفي — الصيغة المرجعية الموحدة v14.9.3 — مشترك بين كل الحالات.
+    """العقد الحرفي — v17.2 (الميزة الإلزامية) — مشترك بين كل الحالات.
 
-    البطاقة تبدأ بسطر «👤 {الاسم}» ثم «المرسل : ID …» ثم «نص الرساله :»
-    ثم النص الأصلي (سطر واحد بعد التسمية) ثم سطر «رابط الرساله :»."""
+    البطاقة تبدأ بسطر «👤 {الاسم — @username | الاسم | @username}» ثم
+    «المرسل : ID …» ثم «المحادثة : …» ثم «نص الرساله :» ثم النص الأصلي
+    (سطر واحد بعد التسمية) ثم سطر «رابط الرساله :»."""
     visible = _visible(text)
     lines = visible.split("\n")
-    # 1) الترتيب: 👤 ← المرسل : ID ← نص الرساله : ← النص ← رابط الرساله :
+    # 1) الترتيب: 👤 ← المرسل : ID ← المحادثة ← نص الرساله : ← النص ← رابط الرساله :
     assert lines[0].startswith("👤 "), f"سطر الاسم مفقود: {lines[0]!r}"
-    if username:
+    if username and name:
+        assert lines[0] == f"👤 {name} — @{username}", f"سطر الاسم لا يطابق: {lines[0]!r}"
+    elif username:
         assert lines[0] == f"👤 @{username}", f"سطر الاسم لا يطابق: {lines[0]!r}"
     elif name:
         assert lines[0] == f"👤 {name}", f"سطر الاسم لا يطابق: {lines[0]!r}"
@@ -101,8 +104,10 @@ def _assert_template_contract(text: str, *, username: str = None,
     assert "💬" not in text
     assert "<blockquote>" not in text and "</blockquote>" not in text
     assert "<b>" not in text and "<i>" not in text
-    # 3) الاسم الظاهر = @username عند توفره — ولا لاحقة «— @» مُختلقة أبداً
-    assert "— @" not in visible
+    # 3) v17.2: لاحقة « — @username» معروضة فقط مع يوزرنيم صالح — ولا
+    # لاحقة مُختلقة أبداً (بلا يوزرنيم لا «— @» في البطاقة)
+    if not username:
+        assert "— @" not in visible
     # 4) النص الأصلي كاملاً بعد التسمية مباشرة (أسطره كما وردت)
     if body:
         body_section = visible.split("\nنص الرساله :\n", 1)[1]
@@ -142,10 +147,11 @@ class TestSenderIdentityCases:
         «@username» (الصيغة المرجعية الموحدة v14.9.3)."""
         built = build_alert_html(_data(sender_username="mohammed_99"))
         _assert_template_contract(built["text"], username="mohammed_99",
+                              name="محمد العمري",
                                   body=ORIG, sender_id=SENDER_ID)
         assert 'href="https://t.me/mohammed_99"' in built["text"]
         assert built["contact_method"] == "username"
-        contact = next(b for b in _row(built) if b["text"] == "@mohammed_99")  # v14.9.2
+        contact = next(b for b in _row(built) if b["text"] == "مراسلة")  # v17.2
         assert contact["url"] == "https://t.me/mohammed_99"
 
     def test_case2_no_username_with_id(self):
@@ -155,9 +161,9 @@ class TestSenderIdentityCases:
         _assert_template_contract(built["text"], username=None,
                                   name="محمد العمري", body=ORIG, sender_id=SENDER_ID)
         assert 'href="tg://user?id=6079171409"' in built["text"]
-        contact = next(b for b in _row(built) if b["text"] == "محمد العمري")
-        # v17.1 (تحديث المالك): رابط الزر tg://user?id — المرشّح الأول الذي
-        # يسلّمه مسار MTProto-first، ومرساة الاسم mention تبقى في النص
+        contact = next(b for b in _row(built) if b["text"] == "مراسلة")
+        # v17.2: رابط الزر tg://user?id (المرشّح الأول — MTProto-first)
+        # وتسمية «مراسلة» الثابتة لا تعتمد على اسم الظاهر
         assert contact["url"] == "tg://user?id=6079171409"
 
     def test_case3_insufficient_data(self):
@@ -168,7 +174,7 @@ class TestSenderIdentityCases:
         assert "<a " not in built["text"]  # لا مرساة مختلقة
         assert built["contact_method"] == "text_only"
         # لا زر مرسل بلا هدف (لا https://t.me/None ولا «مراسلة» بلا اسم)
-        assert [b["text"] for b in _row(built)] == ["جروب"]
+        assert [b["text"] for b in _row(built)] == ["عرض الرسالة"]  # v17.2
 
     def test_username_suffix_helper(self):
         """« — @username» فقط عند صلاحية الشكل — لا لاحقة لمُدخلات فاسدة."""
@@ -188,18 +194,18 @@ class TestChatKindCases:
         """حالة 4: مجموعة عامة → زر «جروب» يقود t.me/{u}/{id} —
         الرسالة داخل القروب (v16.5.0)."""
         built = build_alert_html(_data(chat_username="mygroup"))
-        group_btn = next(b for b in _row(built) if b["text"] == "جروب")  # v14.9.2
-        assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"  # v16.5.0
+        group_btn = next(b for b in _row(built) if b["text"] == "عرض الرسالة")  # v17.2
+        assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"  # الرسالة داخل القروب
         # ورابط الرسالة الكامل يبقى أفضل وسيلة عرض عند غياب القروب فقط
-        sender_btn = next(b for b in _row(built) if b["text"] == "محمد العمري")
-        # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
+        sender_btn = next(b for b in _row(built) if b["text"] == "مراسلة")
+        # v17.2: رابط الزر tg://user?id (المرشّح الأول — MTProto-first)
         assert sender_btn["url"] == "tg://user?id=6079171409"
 
     def test_case5_private_group(self):
         """حالة 5: مجموعة خاصة → زر «جروب» بصيغة t.me/c/{inner}/{id}
         (يفتح المجموعة ويقفز للرسالة — v16.5.0)."""
         built = build_alert_html(_data())  # chat_id=-100... بلا username
-        group_btn = next(b for b in _row(built) if b["text"] == "جروب")  # v14.9.2
+        group_btn = next(b for b in _row(built) if b["text"] == "عرض الرسالة")  # v17.2
         assert group_btn["url"] == f"https://t.me/c/{INNER}/{MSG_ID}"
 
     def test_case6_channel_post(self):
@@ -211,10 +217,10 @@ class TestChatKindCases:
         _assert_template_contract(built["text"], username=None, name="قناة الأخبار",
                                   body=ORIG, sender_id=555)
         assert 'href="tg://user' not in built["text"]
-        # القنوات/المحذوفون بلا زر مرسل مختلق — زر القروب فقط (v14.9.3)
-        assert [b["text"] for b in _row(built)] == ["جروب"]
-        # رابط القروب (هوية القناة/النشر) مستقل عن رابط المرسل (v14.9.2)
-        group_btn = next((b for b in _row(built) if b["text"] == "جروب"), None)
+        # القنوات/المحذوفون بلا زر مرسل مختلق — زر العرض فقط (v17.2)
+        assert [b["text"] for b in _row(built)] == ["عرض الرسالة"]
+        # رابط القروب (هوية القناة/النشر) مستقل عن رابط المرسل
+        group_btn = next((b for b in _row(built) if b["text"] == "عرض الرسالة"), None)
         assert group_btn is not None and "/c/" in group_btn["url"]
 
 
@@ -231,7 +237,9 @@ class TestContentCases:
         visible = _visible(built["text"])
         lines = visible.split("\n")
         link_idx = next(i for i, l in enumerate(lines) if l.startswith("رابط الرساله :"))
-        body = "\n".join(lines[3:link_idx])  # بعد: 👤 / المرسل : ID / نص الرساله :
+        # بعد: 👤 / المرسل : ID / المحادثة : … / نص الرساله : (v17.2)
+        assert lines[2].startswith("المحادثة : ")
+        body = "\n".join(lines[4:link_idx])
         assert body == multi
 
     def test_case8_html_marks_and_quotes(self):
@@ -283,8 +291,8 @@ class TestMissingLinkCase:
         assert all("None" not in str(b.get("url")) for b in row)
         assert all(b["text"] != "#" for b in row)
         assert "رابط الرساله :" not in _visible(built["text"])  # بلا رابط → لا سطر
-        contact = next((b for b in row if b["text"] == "محمد العمري"), None)
-        assert contact is not None  # زر المرسل مستقل عن رابط الرسالة
+        contact = next((b for b in row if b["text"] == "مراسلة"), None)
+        assert contact is not None  # زر «مراسلة» مستقل عن رابط الرسالة (v17.2)
 
     def test_view_falls_back_to_group_root(self):
         """v17.1 (تحديث المالك): msg_id غير صالح → زر «جروب» يرجع لجذر القروب
@@ -292,7 +300,7 @@ class TestMissingLinkCase:
         built = build_alert_html(_data(message_id=None), msg_link=None,
                                  group_link="https://t.me/g_only")
         # الجذر الداخلي من chat_id (-100) يتقدم — الجذر الخارجي احتياط فقط
-        assert {"text": "جروب", "url": "https://t.me/c/111222333"} in _row(built)
+        assert {"text": "عرض الرسالة", "url": "https://t.me/c/111222333"} in _row(built)  # v17.2
         # سطر «رابط الرساله :» يظل محذوفاً — لا رابط رسالة وهمي في النص
         assert "رابط الرساله :" not in built["text"]
 
@@ -315,7 +323,7 @@ class TestFailureAndRetryCases:
         assert len(bot.calls) == 2
         for call in bot.calls:
             kb = call["payload"]["reply_markup"]["inline_keyboard"]
-            assert kb and [b["text"] for b in kb[0]] == ["@user1", "جروب"]  # v14.9.2
+            assert kb and [b["text"] for b in kb[0]] == ["عرض الرسالة", "مراسلة"]  # v17.2
             assert call["payload"]["parse_mode"] == "HTML"
 
     @pytest.mark.asyncio
@@ -337,8 +345,12 @@ class TestFailureAndRetryCases:
         ok, _, _ = await bot.send(_data())  # بلا username → مراسلة tg://user
         assert ok is True and len(bot.calls) == 2
         kb2 = bot.calls[1]["payload"]["reply_markup"]["inline_keyboard"][0]
-        assert all(b["text"] != "مراسلة" for b in kb2)
-        assert any(b["text"] == "جروب" for b in kb2)  # v14.9.2: زر القروب باقٍ
+        # v17.2: سلّم المرشّحات — tg://user?id مرفوض → المرشّح التالي
+        # (openmessage) بنفس تسمية «مراسلة» الثابتة، وزر العرض باقٍ
+        assert all(b.get("url") != f"tg://user?id={SENDER_ID}" for b in kb2)
+        assert {"text": "مراسلة",
+                "url": f"tg://openmessage?user_id={SENDER_ID}"} in kb2
+        assert any(b["text"] == "عرض الرسالة" for b in kb2)  # زر العرض باقٍ
         # رابط الاسم باقٍ في النص بعد الإعادة
         assert 'tg://user?id=6079171409' in bot.calls[1]["payload"]["text"]
 
@@ -407,13 +419,13 @@ class TestAllSendPathsCase:
         """الدالة المركزية وحدها تبني اللوحة — لا بناء يدوي في أي مسار."""
         kb = build_alert_buttons(sender_id=SENDER_ID, sender_username="user1",
                                  msg_link="https://t.me/g/9", group_link="https://t.me/g")
-        assert [b["text"] for b in kb[0]] == ["@user1", "جروب"]  # v14.9.2
+        assert [b["text"] for b in kb[0]] == ["عرض الرسالة", "مراسلة"]  # v17.2
         # بلا بيانات → لوحة فارغة بصدق
         assert build_alert_buttons(sender_id=0) == []
-        # include_user_button=False بعد رفض الخصوصية + بلا قروب → زر جروب برابط الرسالة
+        # include_user_button=False بعد رفض الخصوصية + بلا قروب → زر العرض برابط الرسالة
         kb2 = build_alert_buttons(sender_id=SENDER_ID, msg_link="https://t.me/g/9",
                                   include_user_button=False)
-        assert [b["text"] for b in kb2[0]] == ["جروب"]  # v16.5.0: جروب = رابط الرسالة
+        assert [b["text"] for b in kb2[0]] == ["عرض الرسالة"]  # v17.2
         assert kb2[0][0]["url"] == "https://t.me/g/9"
 
     def test_case14_entity_pack_matches_html_template(self):
@@ -421,14 +433,15 @@ class TestAllSendPathsCase:
         (الصيغة المرجعية الموحدة v14.9.3 — كيان واحد للاسم)."""
         t = resolve_contact_target(sender_id=SENDER_ID, username="user1",
                                    first_name="محمد", last_name="العمري")
-        pack = build_alert_entity_pack("محمد العمري", ORIG, t)
-        expected = ("👤 @user1\nالمرسل : غير معروف\nنص الرساله :\n" + ORIG)
+        pack = build_alert_entity_pack("محمد العمري", ORIG, t,
+                                       header_name="محمد العمري — @user1")
+        expected = ("👤 محمد العمري — @user1\nالمرسل : غير معروف\nنص الرساله :\n" + ORIG)
         assert pack["plain_text"] == expected
         ents = pack["formatting_entities"]
         assert len(ents) == 1  # كيان واحد للاسم — بلا كيان ثانٍ للاسم البديل
         name_ent = next(e for e in ents if type(e).__name__ == "MessageEntityTextUrl")
         assert name_ent.offset == utf16_len(SENDER_LABEL)  # بعد «👤 » (=3)
-        assert name_ent.length == utf16_len("@user1")
+        assert name_ent.length == utf16_len("محمد العمري — @user1")
         assert name_ent.url == "https://t.me/user1"
         # لا كيان blockquote في أي حزمة (v11.6)
         assert all(type(e).__name__ != "MessageEntityBlockquote" for e in ents)
@@ -446,10 +459,11 @@ class TestAllSendPathsCase:
         assert p["link_preview_options"] == {"is_disabled": True}
         kb = p["reply_markup"]["inline_keyboard"]
         assert kb == [[
-            {"text": "@user1", "url": "https://t.me/user1"},
-            {"text": "جروب", "url": f"https://t.me/mygroup/{MSG_ID}"},
-        ]]  # v14.9.2 + v16.5.0 (الرسالة داخل القروب)
+            {"text": "عرض الرسالة", "url": f"https://t.me/mygroup/{MSG_ID}"},
+            {"text": "مراسلة", "url": "https://t.me/user1"},
+        ]]  # v17.2: [ عرض الرسالة ] [ مراسلة ]
         _assert_template_contract(p["text"], username="user1",
+                                  name="محمد العمري",
                                   body=ORIG, sender_id=SENDER_ID)
 
     def test_case14_user_account_path_carries_buttons(self):
@@ -466,8 +480,9 @@ class TestAllSendPathsCase:
                 "msg_link": f"https://t.me/mygroup/{MSG_ID}"}
         text, buttons = m._build_alert(sender, chat, "واجب", ORIG, {})
         _assert_template_contract(text, username="user1",
+                                  name="محمد العمري",
                                   body=ORIG, sender_id=SENDER_ID)
         assert buttons == [[
-            {"text": "@user1", "url": "https://t.me/user1"},
-            {"text": "جروب", "url": f"https://t.me/mygroup/{MSG_ID}"},
-        ]]  # v14.9.2 + v16.5.0 (الرسالة داخل القروب)
+            {"text": "عرض الرسالة", "url": f"https://t.me/mygroup/{MSG_ID}"},
+            {"text": "مراسلة", "url": "https://t.me/user1"},
+        ]]  # v17.2: [ عرض الرسالة ] [ مراسلة ]

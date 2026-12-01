@@ -378,7 +378,8 @@ class TestCardV13:
         من نص البطاقات بقرار المالك (بقي توقيع echo-guard للتاريخية)."""
         built = build_alert_html(_data())
         visible = _visible(built["text"])
-        assert visible.split("\n")[0] == "👤 @layan_l9"
+        # v17.2: الاسم المعروض + Username معاً (الميزة الإلزامية)
+        assert visible.split("\n")[0] == "👤 ليان — @layan_l9"
 
     def test_2_sender_line_present(self):
         """v14.9.3: سطر المعرف «المرسل : ID …» بصيغة الصورة المرجعية حرفياً."""
@@ -412,23 +413,23 @@ class TestCardV13:
         assert built["buttons"], "اللوحة مطلوبة"
         row = built["buttons"][0]
         texts = [b["text"] for b in row]
-        assert texts == ["@layan_l9", "جروب"]  # v14.9.2 (التخطيط المرجعي)
+        assert texts == ["عرض الرسالة", "مراسلة"]  # v17.2 (التخطيط المعتمد)
 
     def test_7_contact_button_linked_to_correct_sender(self):
         built = build_alert_html(_data(sender_username="layan_l9"))
-        contact = next(b for b in built["buttons"][0] if b["text"] == "@layan_l9")  # v14.9.2
+        contact = next(b for b in built["buttons"][0] if b["text"] == "مراسلة")  # v17.2
         assert contact["url"] == "https://t.me/layan_l9"
 
     def test_8_view_button_linked_to_correct_source_public(self):
         """v16.5.0: جروب → الرسالة داخل القروب (t.me/{u}/{id})."""
         built = build_alert_html(_data(chat_username="mygroup"))
-        group_btn = next(b for b in built["buttons"][0] if b["text"] == "جروب")  # v14.9.2
+        group_btn = next(b for b in built["buttons"][0] if b["text"] == "عرض الرسالة")  # v17.2
         assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"
 
     def test_8b_view_button_private_group(self):
         """v16.5.0: جروب → الرسالة داخل القروب الخاصة (t.me/c/{inner}/{id})."""
         built = build_alert_html(_data(chat_username=None))
-        group_btn = next(b for b in built["buttons"][0] if b["text"] == "جروب")  # v14.9.2
+        group_btn = next(b for b in built["buttons"][0] if b["text"] == "عرض الرسالة")  # v17.2
         assert group_btn["url"] == f"https://t.me/c/{INNER}/{MSG_ID}"
 
     def test_9_no_fake_links_channel_sender(self):
@@ -495,14 +496,14 @@ class TestCardV13:
         visible = _visible(built["text"])
         body = visible.split("\nنص الرساله :\n", 1)[1]
         assert body.startswith("شرح الواجب في الصورة")
-        # بطاقة الوسائط تحمل نفس العقد (v14.9.3)
-        assert visible.split("\n")[0] == "👤 @layan_l9"
+        # بطاقة الوسائط تحمل نفس العقد (v17.2)
+        assert visible.split("\n")[0] == "👤 ليان — @layan_l9"
 
     def test_14_no_text_message_safe_card(self):
         """رسالة بلا نص (وسائط فقط) — بطاقة صالحة بلا نص مُختلق."""
         built = build_alert_html(_data(text="", media_type="photo"))
         assert built["text"]
-        assert _visible(built["text"]).split("\n")[0] == "👤 @layan_l9"
+        assert _visible(built["text"]).split("\n")[0] == "👤 ليان — @layan_l9"  # v17.2
 
     def test_15_empty_media_label_not_fabricated(self):
         """لا يُعرض نص بديل يوهم بأنه النص الأصلي — قسم نص الرسالة فارغ بصدق."""

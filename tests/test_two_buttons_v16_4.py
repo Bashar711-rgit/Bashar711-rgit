@@ -137,9 +137,9 @@ class TestMTProtoFirstBothButtons:
         assert len(client.sent) == 1
         row = client.sent[0]["buttons"][0]
         assert row == [
-            # v17.1: مرشّح المعرّف الأول tg://user?id — يُسلّم عبر MTProto أولاً
-            {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"},
-            {"text": "جروب", "url": "https://t.me/g1group/9"},
+            # v17.2: [ عرض الرسالة ] [ مراسلة ] — مرشّح المعرّف عبر MTProto أولاً
+            {"text": "عرض الرسالة", "url": "https://t.me/g1group/9"},
+            {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"},
         ]
         # كيانات جاهزة (الاسم قابل للنقر) + حزمة الإصلاح الذاتي
         assert client.sent[0]["entities"], "كيانات الاسم مطلوبة"
@@ -166,7 +166,7 @@ class TestMTProtoFirstBothButtons:
         row = bot._client.sent[0]["buttons"][0]
         # v17.1: الذاكرة السلبية تسقط مرشّح tg://user?id في مسار Bot API حصراً —
         # MTProto-first الحي يسلّم الزر فعلاً (المرشّح الأول tg://user?id)
-        assert {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"} in row
+        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in row  # v17.2
 
     @pytest.mark.asyncio
     async def test_username_sender_untouched_bot_api_first(self):
@@ -220,12 +220,12 @@ class TestMTProtoFailureUnchangedLadder:
         assert len(bot.calls) == 2
         assert bot.last_tier == "T1"
         first_kb = _buttons_of(bot.calls[0]["payload"])
-        assert {"text": "هناء العنزي", "url": f"tg://user?id={SENDER_ID}"} in first_kb
+        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in first_kb  # v17.2
         second_kb = _buttons_of(bot.calls[1]["payload"])
-        # المرشّح التالي tg://openmessage + زر «جروب» يبقى
-        assert {"text": "هناء العنزي",
-                "url": f"tg://openmessage?user_id={SENDER_ID}"} in second_kb
-        assert {"text": "جروب", "url": "https://t.me/g1group/9"} in second_kb
+        # المرشّح التالي tg://openmessage + زر «عرض الرسالة» يبقى
+        assert {"text": "مراسلة",
+                "url": f"tg://openmessage?user_id={SENDER_ID}"} in second_kb  # v17.2
+        assert {"text": "عرض الرسالة", "url": "https://t.me/g1group/9"} in second_kb
 
     @pytest.mark.asyncio
     async def test_no_client_ladder_advances_candidate(self):

@@ -56,35 +56,37 @@ import pytest  # noqa: E402
 
 
 # ── GOLDEN OUTPUT (الصيغة المرجعية الموحدة v14.9.3 + أزرار [@username][جروب]) ──
+# ── GOLDEN OUTPUT (v17.2 — الميزة الإلزامية: الاسم+@username، سطر المحادثة،
+#    الأزرار [ عرض الرسالة ] [ مراسلة ]) ──
 GOLDEN = {
     "S1_username_chat": {
         "alert": (
-            '👤 <a href="https://t.me/ahmed_99">@ahmed_99</a>'
+            '👤 <a href="https://t.me/ahmed_99">أحمد محمد — @ahmed_99</a>'
             '\nالمرسل : ID 555000111'
+            '\nالمحادثة : -1001234567890'
             '\nنص الرساله :\n'
             'أبي مساعدة في واجب الاحصاء ضروري'
             '\nرابط الرساله : https://t.me/mygroup/123'
         ),
-        # أزرار بوت التنبيهات: صف واحد بالتخطيط المرجعي
-        # v16.5.0: جروب → الرسالة داخل القروب (رابط الرسالة الحقيقي)
+        # أزرار بوت التنبيهات: صف واحد بالتخطيط المعتمد v17.2
         "bot_buttons": [
-            {"text": "@ahmed_99", "url": "https://t.me/ahmed_99"},
-            {"text": "جروب", "url": "https://t.me/mygroup/123"},
+            {"text": "عرض الرسالة", "url": "https://t.me/mygroup/123"},
+            {"text": "مراسلة", "url": "https://t.me/ahmed_99"},
         ],
     },
     "S2_private_chat": {
         "alert": (
             '👤 <a href="tg://user?id=777000222">سارة</a>'
             '\nالمرسل : ID 777000222'
+            '\nالمحادثة : -1001234567890'
             '\nنص الرساله :\n'
             'أبي مساعدة في واجب الاحصاء ضروري'
             '\nرابط الرساله : https://t.me/c/1234567890/456'
         ),
         "bot_buttons": [
-            # بلا username: زر المرسل باسم الظاهر بنفس وسيلة الوصول (v14.9.3)
-            # v17.1: مرشّح المعرّف الأول tg://user?id — مسار MTProto-first
-            {"text": "سارة", "url": "tg://user?id=777000222"},
-            {"text": "جروب", "url": "https://t.me/c/1234567890/456"},  # v16.5.0
+            # بلا username: مرشّح المعرّف الأول tg://user?id — MTProto-first
+            {"text": "عرض الرسالة", "url": "https://t.me/c/1234567890/456"},
+            {"text": "مراسلة", "url": "tg://user?id=777000222"},
         ],
     },
     "S3_no_username_hash": {
@@ -95,22 +97,23 @@ GOLDEN = {
             'أبي مساعدة في واجب الاحصاء ضروري'
         ),
         # بلا روابط → تُحذف أزرار التنقل بصدق (لا روابط وهمية) — ولا سطر رابط
+        # ولا سطر المحادثة (chat_id غير متوفر في السياق)
         "bot_buttons": [
-            # v17.1: زر المعرّف tg://user?id (الاسم الظاهر — مسار MTProto-first)
-            {"text": "خالد", "url": "tg://user?id=888000333"},
+            {"text": "مراسلة", "url": "tg://user?id=888000333"},  # v17.2
         ],
     },
     "S4_unknown_title": {
         "alert": (
-            '👤 <a href="https://t.me/user_x">@user_x</a>'
+            '👤 <a href="https://t.me/user_x">مستخدم — @user_x</a>'
             '\nالمرسل : ID 999000444'
+            '\nالمحادثة : -1009876543210'
             '\nنص الرساله :\n'
             'أبي مساعدة في واجب الاحصاء ضروري'
             '\nرابط الرساله : https://t.me/eng_group/789'
         ),
         "bot_buttons": [
-            {"text": "@user_x", "url": "https://t.me/user_x"},
-            {"text": "جروب", "url": "https://t.me/eng_group/789"},  # v16.5.0
+            {"text": "عرض الرسالة", "url": "https://t.me/eng_group/789"},
+            {"text": "مراسلة", "url": "https://t.me/user_x"},  # v17.2
         ],
     },
 }
@@ -326,11 +329,11 @@ class TestAlertRegression:
         assert "<blockquote>" not in edit_payload["text"]
         # نفس الأزرار بقيت على الرسالة المعدّلة — زر المرسل (اسم الظاهر) ثم زر جروب
         row = edit_payload["reply_markup"]["inline_keyboard"][0]
-        assert row[0]["url"] == "tg://user?id=777000222"  # v17.1: زر المعرّف tg://user?id (مسار MTProto-first)
-        assert row[0]["text"] == "سارة"
-        # زر جروب يقود رابط الرسالة داخل القروب (v16.5.0 — نفس وجهة سطر «رابط الرساله :»)
+        # v17.2: [ عرض الرسالة ] [ مراسلة ] — مرشّح المعرّف tg://user?id
+        assert row[0]["text"] == "عرض الرسالة"
         assert "https://t.me/c/1234567890/456" in [b["url"] for b in row]
-        assert row[1]["text"] == "جروب"
+        assert row[1]["text"] == "مراسلة"
+        assert row[1]["url"] == "tg://user?id=777000222"
 
     @pytest.mark.asyncio
     async def test_bot_api_no_edit_when_name_entity_present(self, monitor):

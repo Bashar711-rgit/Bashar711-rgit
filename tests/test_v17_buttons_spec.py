@@ -130,7 +130,10 @@ class TestContactCandidates:
         assert contact_candidates(SID, None, True) == []
 
     def test_zero_sender_no_candidates(self):
-        assert contact_candidates(0, ["Lara507"], False) == []
+        """v17.2 (الميزة الإلزامية): يوزرنيم صالح بلا معرف → رابط t.me
+        (الحالة 1)؛ وبلا يوزرنيم صالح → [] (الحالة 3 — لا رابط وهمي)."""
+        assert contact_candidates(0, ["Lara507"], False) == ["https://t.me/Lara507"]
+        assert contact_candidates(0, None, False) == []
 
     def test_tg_user_id_is_official_candidate(self):
         """v17.1: tg://user?id مرشّح رسمي بعد اليوزرنيمات — يُسلّم عبر مسار
@@ -241,8 +244,9 @@ class TestBuildAlertButtonsV17:
     def test_username_button_first_candidate(self):
         kb = build_alert_buttons(sender_id=SID, sender_username="Lara507",
                                  msg_link="https://t.me/mygroup/4242")
-        assert kb == [[{"text": "@Lara507", "url": "https://t.me/Lara507"},
-                       {"text": "جروب", "url": "https://t.me/mygroup/4242"}]]
+        # v17.2: [ عرض الرسالة ] [ مراسلة ] — تسمية «مراسلة» ثابتة
+        assert kb == [[{"text": "عرض الرسالة", "url": "https://t.me/mygroup/4242"},
+                       {"text": "مراسلة", "url": "https://t.me/Lara507"}]]
 
     def test_invalid_username_falls_to_user_id_candidate(self):
         """v17.1: يوزرنيم فاسد → المرشّح التالي tg://user?id."""
@@ -276,15 +280,15 @@ class TestBuildAlertButtonsV17:
 
     def test_zero_sender_no_contact_button(self):
         kb = build_alert_buttons(sender_id=0, msg_link="https://t.me/mygroup/4242")
-        assert kb == [[{"text": "جروب", "url": "https://t.me/mygroup/4242"}]]
+        assert kb == [[{"text": "عرض الرسالة", "url": "https://t.me/mygroup/4242"}]]
 
     def test_group_button_root_without_msg_link(self):
         """v17.1 (تحديث المالك): غياب msg_id → الزر يرجع لجذر القروب بدل
         الحذف (group_link=root)؛ ويُحذف فقط إن لم يوجد أي رابط إطلاقاً."""
         kb = build_alert_buttons(sender_id=SID, msg_link=None,
                                  group_link="https://t.me/g_only")
-        assert kb == [[{"text": "مراسلة", "url": f"tg://user?id={SID}"},
-                       {"text": "جروب", "url": "https://t.me/g_only"}]]
+        assert kb == [[{"text": "عرض الرسالة", "url": "https://t.me/g_only"},
+                       {"text": "مراسلة", "url": f"tg://user?id={SID}"}]]
 
     def test_group_button_deleted_only_without_any_link(self):
         """لا msg_link ولا جذر → لا زر جروب — الحذف الأخير فقط."""
@@ -295,7 +299,7 @@ class TestBuildAlertButtonsV17:
     def test_button_link_equals_text_link(self):
         """الخطوة 4: الرابط في زر «جروب» = الرابط في سطر «رابط الرساله» بالنص."""
         built = build_alert_html(_data(chat_username="mygroup", topic_id=7))
-        group_btn = next(b for b in _row(built) if b["text"] == "جروب")
+        group_btn = next(b for b in _row(built) if b["text"] == "عرض الرسالة")
         assert f"\nرابط الرساله : {group_btn['url']}" in built["text"]
 
     def test_name_anchor_and_button_share_tg_user_id(self):
@@ -303,7 +307,8 @@ class TestBuildAlertButtonsV17:
         مرشّح tg://user?id يصير في اللوحة (مسار MTProto-first يسلّمه)."""
         built = build_alert_html(_data())
         assert 'href="tg://user?id=6079171409"' in built["text"]
-        assert {"text": "هناء العنزي", "url": f"tg://user?id={SID}"} in _row(built)
+        # v17.2: تسمية «مراسلة» ثابتة — لا تعتمد على اسم المرسل الظاهر
+        assert {"text": "مراسلة", "url": f"tg://user?id={SID}"} in _row(built)
 
     def test_wrappers_delegate_to_single_source(self):
         """الخطوة 1: أغلفة alert_bot تمر من message_context حصراً."""
@@ -404,12 +409,14 @@ class TestSafeSendLadderV17:
         kb0 = _buttons_of(bot.calls[0]["payload"])
         kb1 = _buttons_of(bot.calls[1]["payload"])
         kb2 = _buttons_of(bot.calls[2]["payload"])
-        assert kb0[0]["url"] == "https://t.me/Lara507"              # المرشّح الأول
-        assert kb1[0]["url"] == f"tg://user?id={SID}"               # المرشّح الثاني
-        assert kb2[0]["url"] == f"tg://openmessage?user_id={SID}"   # المرشّح الثالث
-        # تسمية صادقة: اسم الظاهر (اصطلاح v14.9.3) — لا @username مختلق
-        assert kb1[0]["text"] == "هناء العنزي"
-        assert {"text": "جروب", "url": "https://t.me/mygroup/9"} in kb2
+        # v17.2: زر «مراسلة» يُعرف بنصه الثابت (الترتيب [عرض الرسالة][مراسلة])
+        _cb = lambda kb: next(b for b in kb if b.get("text") == "مراسلة")
+        assert _cb(kb0)["url"] == "https://t.me/Lara507"              # المرشّح الأول
+        assert _cb(kb1)["url"] == f"tg://user?id={SID}"               # المرشّح الثاني
+        assert _cb(kb2)["url"] == f"tg://openmessage?user_id={SID}"   # المرشّح الثالث
+        # v17.2: تسمية «مراسلة» ثابتة لا تعتمد على اسم المرسل الظاهر
+        assert _cb(kb1)["text"] == "مراسلة"
+        assert {"text": "عرض الرسالة", "url": "https://t.me/mygroup/9"} in kb2
 
     @pytest.mark.asyncio
     async def test_exhausted_candidates_fall_to_callback_button(self):
@@ -430,7 +437,7 @@ class TestSafeSendLadderV17:
         kb3 = _buttons_of(bot.calls[3]["payload"])
         assert {"text": "مراسلة",
                 "callback_data": f"contactinfo_{SID}"} in kb3       # callback بدل الحذف
-        assert {"text": "جروب", "url": "https://t.me/mygroup/9"} in kb3
+        assert {"text": "عرض الرسالة", "url": "https://t.me/mygroup/9"} in kb3
         assert all(b.get("url") != f"tg://user?id={SID}" for b in kb3)
 
     @pytest.mark.asyncio
@@ -450,7 +457,7 @@ class TestSafeSendLadderV17:
         kb0 = _buttons_of(bot.calls[0]["payload"])
         kb1 = _buttons_of(bot.calls[1]["payload"])
         # المحاولة الثانية: نفس وجهة الرسالة بمخطط tg:// البديل
-        assert {"text": "جروب", "url": "tg://resolve?domain=mygroup&post=9"} in kb1
+        assert {"text": "عرض الرسالة", "url": "tg://resolve?domain=mygroup&post=9"} in kb1
         assert kb0 != kb1
         # المحاولة الثالثة: بلا أزرار معطوبة — النص يبقى برابطه القابل للنقر
         kb2 = _buttons_of(bot.calls[2]["payload"])
@@ -470,7 +477,7 @@ class TestSafeSendLadderV17:
         assert ok is True and method == "username"
         assert len(bot.calls) == 2
         kb1 = _buttons_of(bot.calls[1]["payload"])
-        assert {"text": "جروب", "url": "tg://resolve?domain=mygroup&post=9"} in kb1
+        assert {"text": "عرض الرسالة", "url": "tg://resolve?domain=mygroup&post=9"} in kb1
 
     @pytest.mark.asyncio
     async def test_no_exception_stops_alert(self):

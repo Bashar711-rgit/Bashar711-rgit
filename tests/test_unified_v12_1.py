@@ -251,13 +251,13 @@ class TestCardBothAnchorsLinked:
         )
 
     def test_username_header_is_linked(self):
-        """v14.9.3 (الصيغة المرجعية الموحدة): الاسم الظاهر = @username وهو رابط
-        واحد في سطر الترويسة — بلا تكرار الاسم ولا لاحقة «— @username»."""
+        """v17.2 (الميزة الإلزامية): الاسم المعروض + Username معاً في ترويسة
+        واحدة قابلة للنقر — رابط واحد للاسم الظاهر."""
         built = self._build()
-        header = built["text"].split("\n")[0]  # v14.9.3: السطر 0 هو سطر الاسم
-        # رابط واحد للاسم الظاهر (@username)
+        header = built["text"].split("\n")[0]  # السطر 0 هو سطر الاسم
+        # رابط واحد للاسم الظاهر (الاسم + @username)
         assert header.count('<a href="https://t.me/l8i18l">') == 1
-        assert header == '👤 <a href="https://t.me/l8i18l">@l8i18l</a>'
+        assert header == '👤 <a href="https://t.me/l8i18l">N+ — @l8i18l</a>'
         assert "نص الرساله :" in built["text"]
 
     def test_plain_text_layout_v14_9_3(self):
@@ -266,11 +266,12 @@ class TestCardBothAnchorsLinked:
         import re
         plain = re.sub(r"<[^>]+>", "", built["text"])
         lines = plain.split("\n")
-        assert lines[0] == "👤 @l8i18l"
+        assert lines[0] == "👤 N+ — @l8i18l"  # v17.2
         assert lines[1] == "المرسل : ID 555000111"
-        assert lines[2] == "نص الرساله :"
-        assert lines[3] == "ابي اذاكار اللي يجبي مقالي وشو it232"
-        assert lines[4] == "رابط الرساله : https://t.me/c/1234567890/42"
+        assert lines[2] == "المحادثة : -1001234567890"  # v17.2: معرف المحادثة
+        assert lines[3] == "نص الرساله :"
+        assert lines[4] == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert lines[5] == "رابط الرساله : https://t.me/c/1234567890/42"
 
     def test_no_username_keeps_plain_suffix(self):
         built = self._build(sender_username=None)

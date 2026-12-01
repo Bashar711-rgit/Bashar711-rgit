@@ -923,6 +923,70 @@ def is_active_username(value: Any) -> bool:
     return bool(_USERNAME_RE.match(clean_candidate_username(value)))
 
 
+# ══ الميزة الإلزامية v17.2 — الدالة المركزية الموحدة لرابط تواصل المرسل ══
+# «يجب أن تكون الدالة موحدة وتستخدمها جميع مسارات إرسال التنبيهات، دون
+# تكرار منطق إنشاء الروابط في ملفات متعددة» (مواصفة المالك):
+#   1) username صالح  → https://t.me/{username}   (@ تُزال والشكل يُتحقق)
+#   2) بلا username   → tg://user?id={sender_id}  (المعرف الرقمي الحقيقي)
+#   3) بيانات ناقصة   → None — لا رابط وهمي، لا معرف افتراضي، والسبب يُسجَّل.
+# ملاحظةtg://openmessage ليست صيغة مضمونة (مواصفة المالك) — تبقى مرشّحاً
+# احتياطياً أخيراً في contact_candidates فقط، لا نتائج هذه الدالة أبداً.
+_FORBIDDEN_IDENTITY_NAMES = frozenset({"s_boot", "b_bot"})
+
+
+def is_forbidden_identity_name(value: Any) -> bool:
+    """True لأسماء جهات الإرسال/الاستقبال الممنوعة من بيانات المرسل المعروضة
+    (S_boot = هوية قناة التنبيهات، B_Bot = هوية البوت) — ليست جزءاً من
+    بيانات الرسالة الأصلية ولا تُعرض ابداً كاسم مرسل أصلي."""
+    try:
+        return str(value or "").strip().lstrip("@").lower() in _FORBIDDEN_IDENTITY_NAMES
+    except Exception:
+        return False
+
+
+def build_sender_contact_url(sender_id: Any = None, username: Any = None) -> Optional[str]:
+    """══ رابط تواصل المرسل — الدالة المركزية الوحيدة (الميزة الإلزامية) ══
+
+    build_sender_contact_url(sender_id, username=None):
+
+      1. username صالح (regex الموحد بعد إزالة @/المسافات)
+             → "https://t.me/{username}"
+      2. لا username (أو شكله غير صالح) + sender_id رقمي حقيقي > 0
+             → "tg://user?id={sender_id}"
+      3. لا اسم صالح ولا معرف صالح
+             → None — بلا رابط وهمي، بلا معرف افتراضي، والسبب يُسجَّل في اللوغ.
+
+    أمثلة موثقة:
+      build_sender_contact_url(2046424818, None)        → "tg://user?id=2046424818"
+      build_sender_contact_url(5852068780, "@NADA_..2") → "https://t.me/NADA_..2"
+      build_sender_contact_url(0, None)                 → None (+سبب مُسجَّل)
+
+    مسار tg://user?id يُسلَّم عبر مسار MTProto-first القائم (Bot API وحده
+    قد يرفضه BUTTON_USER_* فيتقدّم سلّم المرشّحين — معالجة alert_bot)."""
+    u = clean_candidate_username(username)
+    if u and _USERNAME_RE.match(u):
+        return f"https://t.me/{u}"
+    try:
+        sid = int(sender_id or 0)
+    except Exception:
+        sid = 0
+    if sid > 0:
+        return f"tg://user?id={sid}"
+    # الحالة 3: بيانات غير مكتملة — لا رابط وهمي ولا معرف افتراضي + تسجيل السبب
+    if u or (username is not None and str(username).strip()):
+        reason = "invalid_username_and_no_valid_sender_id"
+    else:
+        reason = "no_username_and_no_valid_sender_id"
+    try:
+        logger.info(
+            f"[CONTACT] no sender contact url | reason={reason} "
+            f"sender_id={sender_id!r} username={username!r}"
+        )
+    except Exception:
+        pass
+    return None
+
+
 def contact_candidates(
     sender_id: Any,
     usernames: Any,
@@ -930,17 +994,21 @@ def contact_candidates(
     *,
     sender_type: Any = "",
 ) -> List[str]:
-    """══ قائمة مرشّحي زر «مراسلة» بالترتيب (v17.1 — تحديث مواصفة المالك) ══
+    """══ قائمة مرشّحي زر «مراسلة» بالترتيب (v17.2 — الميزة الإلزامية) ══
 
-    يعيد قائمة مرتبة، وأول عنصر يُستخدم للزر:
+    يعيد قائمة مرتبة، وأول عنصر يُستخدم للزر — البناء كله عبر الدالة
+    المركزية الوحيدة build_sender_contact_url:
       1. أول يوزرنيم نشط وصالح (اعتماد usernames النشطة كاملة لا username
          وحده) → https://t.me/{username}
       2. sender_id > 0 → tg://user?id={sid} — عبر مسار MTProto-first القائم
          (العميل الحي يخزّن الزر كما هو؛ Bot API وحده قد يرفضه
          BUTTON_USER_* فيتقدّم سلّم الإرسال للمرشّح التالي)
-      3. sender_id > 0 → tg://openmessage?user_id={sid}
-      4. حساب محذوف / مرسل مخفي (هوية قناة/أدمن مجهول) / sender_id <= 0
-         → [] — لا رابط إطلاقاً.
+      3. sender_id > 0 → tg://openmessage?user_id={sid} — صيغة غير مضمونة
+         (مواصفة المالك v17.2) — احتياط أخير لا ضمانة
+      4. حساب محذوف / مرسل مخفي (هوية قناة/أدمن مجهول) → [] — لا رابط
+         إطلاقاً؛ وsender_id <= 0 مع بلا يوزرنيم صالح → [] (المواصفة:
+         لا رابط إلا بمعرف صالح أو يوزرنيم صالح — الحالة 3 بيانات ناقصة
+         = لا رابط وهمي ولا معرف افتراضي والسبب يُسجَّل).
 
     القائمة هي أيضاً سلّم إعادة الإرسال عند رفض الزر: BUTTON_USER_* →
     المرشّح التالي ← نُفدت → حذف زر المراسلة فقط ← زر callback الاحتياطي."""
@@ -949,8 +1017,9 @@ def contact_candidates(
         sid = int(sender_id or 0)
     except Exception:
         sid = 0
-    # المواصفة 2-3: محذوف/مخفي/بلا معرّف → لا مرشّح إطلاقاً (الزر يُحذف)
-    if deleted or st in ("channel", "deleted") or sid <= 0:
+    # المواصفة: محذوف/مخفي → لا مرشّح إطلاقاً (الزر يُحذف) — معرّف القناة
+    # ليس معرّف مستخدم قابل للمراسلة.
+    if deleted or st in ("channel", "deleted"):
         return []
     out: List[str] = []
     try:
@@ -964,18 +1033,23 @@ def contact_candidates(
             u = clean_candidate_username(raw.get("username"))
         else:
             u = clean_candidate_username(getattr(raw, "username", None))
-        if u and _USERNAME_RE.match(u):
-            url = f"https://t.me/{u}"
-            if url not in out:
-                out.append(url)
+        # v17.2: البناء عبر الدالة المركزية الوحيدة build_sender_contact_url
+        url = build_sender_contact_url(None, u)
+        if url and url not in out:
+            out.append(url)
     # v17.1: tg://user?id مرشّح رسمي — يُسلّم عبر مسار MTProto-first
     # (Bot API وحده يرفضه BUTTON_USER_* فيتقدّم السلّم للمرشّح التالي).
-    uid = f"tg://user?id={sid}"
-    if uid not in out:
+    # v17.2: البناء عبر الدالة المركزية الوحيدة build_sender_contact_url.
+    uid = build_sender_contact_url(sid, None)
+    if uid and uid not in out:
         out.append(uid)
-    om = f"tg://openmessage?user_id={sid}"
-    if om not in out:
-        out.append(om)
+    # tg://openmessage ليست صيغة مضمونة (مواصفة المالك v17.2) — مرشّح
+    # احتياطي أخير فرصةٌ أخيرة، لا تعتمد عليها السلالم كضمانة أبداً
+    # (بمعرّف حقيقي فقط — بلا معرّف لا مرشّح tg:// إطلاقاً).
+    if sid > 0:
+        om = f"tg://openmessage?user_id={sid}"
+        if om not in out:
+            out.append(om)
     return out
 
 

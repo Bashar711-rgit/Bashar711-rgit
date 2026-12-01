@@ -435,7 +435,7 @@ class TestAlertShapeViaContext:
         )
         assert ok is True and method == "username"
         kb = _buttons_of(bot.calls[0]["payload"])
-        assert [b["text"] for b in kb] == ["@Lara507", "جروب"]  # v14.9.2
+        assert [b["text"] for b in kb] == ["عرض الرسالة", "مراسلة"]  # v17.2
 
     @pytest.mark.asyncio
     async def test_callback_and_group_when_memory_blocked(self):
@@ -450,8 +450,8 @@ class TestAlertShapeViaContext:
         )
         assert ok is True
         kb = _buttons_of(bot.calls[0]["payload"])
-        assert [b["text"] for b in kb] == ["مراسلة", "جروب"]
-        assert kb[0]["callback_data"] == f"contactinfo_{SID}"
+        assert [b["text"] for b in kb] == ["عرض الرسالة", "مراسلة"]  # v17.2
+        assert [b for b in kb if b["text"] == "مراسلة"][0]["callback_data"] == f"contactinfo_{SID}"
         assert method == "text_only"
 
     @pytest.mark.asyncio

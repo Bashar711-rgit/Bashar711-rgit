@@ -417,16 +417,16 @@ class TestFrozenBuilderIntegration:
                 "message_id": 789, "username": "mygroup",
                 "group_link": "https://t.me/mygroup", "msg_link": "https://t.me/mygroup/789"}
         alert, buttons = monitor._build_alert(sender, chat, "واجب", "نص التنبيه", {"msg_hash": "h1"})
-        # v14.9.3: الاسم الظاهر = @username وهو رابط
-        assert alert.startswith('👤 <a href="https://t.me/ahmed_99">@ahmed_99</a>\nالمرسل : ID 777000111\n')
+        # v17.2: الاسم الظاهر + @username معاً والاسم رابط
+        assert alert.startswith('👤 <a href="https://t.me/ahmed_99">أحمد — @ahmed_99</a>\nالمرسل : ID 777000111\n')
         assert '\nنص الرساله :\nنص التنبيه' in alert
         assert '💬' not in alert and '<blockquote>' not in alert
         # سطر الرابط الشرعي (رابط رسالة حقيقي من المحلّل)
         assert '\nرابط الرساله : https://t.me/mygroup/789' in alert
-        # v14.9.2 + v16.5.0: نفس اللوحة لكل المسارات — جروب → الرسالة داخل القروب
+        # v17.2: نفس اللوحة لكل المسارات — [ عرض الرسالة ] [ مراسلة ]
         assert buttons == [[
-            {"text": "@ahmed_99", "url": "https://t.me/ahmed_99"},
-            {"text": "جروب", "url": "https://t.me/mygroup/789"},
+            {"text": "عرض الرسالة", "url": "https://t.me/mygroup/789"},
+            {"text": "مراسلة", "url": "https://t.me/ahmed_99"},
         ]]
 
     async def test_no_username_uses_recovered_db_username(self, monitor):
@@ -438,8 +438,8 @@ class TestFrozenBuilderIntegration:
                 "message_id": 456, "username": None,
                 "group_link": "https://t.me/c/1234567890", "msg_link": "https://t.me/c/1234567890/456"}
         alert, _ = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h2"})
-        assert alert.startswith('👤 <a href="https://t.me/recovered_user">@recovered_user</a>\n')
-        assert "— @" not in alert  # بلا لاحقة مختلقة
+        # v17.2: الاسم المعروض + اليوزرنيم المستعاد معاً (بلا اختلاق)
+        assert alert.startswith('👤 <a href="https://t.me/recovered_user">سارة — @recovered_user</a>\n')
 
 
 # ═══════════════════════════════════════════════════════════════════════════

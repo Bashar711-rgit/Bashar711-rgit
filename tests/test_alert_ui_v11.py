@@ -336,7 +336,7 @@ class TestSendLadder:
         assert len(fake.sent) == 1
         # الأزرار وصلت للعميل نفسها (بنية build_alert_buttons — v14.9.2)
         row = fake.sent[0][1][0]
-        assert [b["text"] for b in row] == ["@user1", "جروب"]
+        assert [b["text"] for b in row] == ["عرض الرسالة", "مراسلة"]  # v17.2
 
     @pytest.mark.asyncio
     async def test_bot_api_failure_client_fallback_success(self):

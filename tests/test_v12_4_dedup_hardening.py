@@ -504,7 +504,7 @@ class TestUnifiedCardCompleteness:
         👤 ← المرسل : ID ← نص الرساله : ← النص ← رابط الرساله :"""
         built = self._built()
         t = built["text"]
-        assert t.startswith('👤 <a href="https://t.me/Lara507">@Lara507</a>\n')
+        assert t.startswith('👤 <a href="https://t.me/Lara507">هناء العنزي — @Lara507</a>\n')  # v17.2
         assert "\nالمرسل : ID 6079171409\n" in t
         assert "\nنص الرساله :\n" in t
         assert "\nرابط الرساله : https://t.me/src_group/531011" in t
@@ -514,9 +514,9 @@ class TestUnifiedCardCompleteness:
         built = self._built()
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
-        assert set(by_text) == {"جروب", "@Lara507"}  # v14.9.2
-        assert by_text["جروب"]["url"] == "https://t.me/src_group/531011"  # v16.5.0: الرسالة داخل القروب
-        assert by_text["@Lara507"]["url"] == "https://t.me/Lara507"
+        assert set(by_text) == {"عرض الرسالة", "مراسلة"}  # v17.2
+        assert by_text["عرض الرسالة"]["url"] == "https://t.me/src_group/531011"  # الرسالة داخل القروب
+        assert by_text["مراسلة"]["url"] == "https://t.me/Lara507"
 
     def test_no_username_still_reachable_and_complete(self):
         """بلا username: الاسم الظاهر رابط tg://user وزر المرسل باسم الظاهر موجود —
@@ -530,7 +530,7 @@ class TestUnifiedCardCompleteness:
         # v17.1: زر المرسل باسم الظاهر برابط tg://user?id (المرشّح الأول)
         # (tg://user?id ممنوع في الأزرار — BUTTON_USER_INVALID؛ مرساة الاسم
         # في النص تبقى tg://user?id كـmention مع fallback للنص العادي)
-        assert by_text["هناء العنزي"]["url"] == f"tg://user?id={SENDER_ID}"
+        assert by_text["مراسلة"]["url"] == f"tg://user?id={SENDER_ID}"  # v17.2
 
     def test_long_text_truncated_with_marker_not_silently(self):
         """نص طويل جداً: يُقص مع علامة … وسجل تحذير — لا حذف صامت كامل

@@ -60,6 +60,12 @@ from nav_resolver import clean_username as _clean_username  # noqa: E402
 from nav_resolver import is_valid_username as _is_valid_username  # noqa: E402
 # v14.5.2: نفس منطق تطبيع رقم الهاتف المستخدم في sender_resolver.
 from sender_resolver import build_phone_url as _build_phone_url  # noqa: E402
+# v17.2 (الميزة الإلزامية): بناء روابط المراسلة عبر الدالة المركزية الوحيدة
+# build_sender_contact_url (message_context) — لا تكرار لمنطق الروابط.
+from message_context import (  # noqa: E402
+    build_sender_contact_url as _central_contact_url,
+    is_forbidden_identity_name as _mc_forbidden_identity,
+)
 
 __version__ = "16.5.0"
 
@@ -102,6 +108,7 @@ BOT_NAME_LINE = "B_Bot"  # توقيع تاريخي — echo guard فقط (ليس
 CARD_NAME_PREFIX = "👤 "          # v14.9.3: السطر الأول للبطاقة
 SENDER_LABEL = CARD_NAME_PREFIX   # قاعدة إزاحة كيان الاسم (توافق المُستدعين)
 SENDER_ID_LABEL = "المرسل : "     # سطر معرف المرسل (صيغة الصورة المرجعية)
+CHAT_ID_LABEL = "المحادثة : "     # v17.2: سطر معرف المجموعة/القناة المصدر
 MSG_TEXT_LABEL = "نص الرساله :"   # صيغة الصورة المرجعية حرفياً
 MSG_LINK_LABEL = "رابط الرساله : "  # سطر رابط الرسالة (حقيقي فقط)
 SENDER_DASH = " — "               # توقيع تاريخي — اختبارات/توافق فقط
@@ -332,7 +339,10 @@ def resolve_contact_target(
         reasons.append("channel_sender_no_user_id")
 
     # ── المسارات المتاحة ──
-    username_url = f"{_TG_URL}{uname}" if uname else None
+    # v17.2 (الميزة الإلزامية): الروابط عبر الدالة المركزية الوحيدة
+    # build_sender_contact_url — username صالح → t.me؛ بلا username →
+    # tg://user?id؛ بيانات ناقصة → None (لا روابط وهمية).
+    username_url = _central_contact_url(None, uname) if uname else None
 
     # v14.7.0: طبقة temporary_link أزيلت من المسار — الطلب نفسه يرفع
     # TypeError في Telethon 1.45 (requests بلا وسائط) والرابط الناتج
@@ -353,8 +363,9 @@ def resolve_contact_target(
         if (sid and st in _USER_ID_CAPABLE_TYPES)
         else None
     )
+    # v17.2: tg://user?id عبر الدالة المركزية الوحيدة (sender_id حقيقي > 0).
     user_id_url = (
-        f"tg://user?id={sid}"
+        _central_contact_url(sid, None)
         if (sid and st in _USER_ID_CAPABLE_TYPES)
         else None
     )
@@ -460,6 +471,8 @@ def build_alert_entity_pack(
     name_url_override: Optional[str] = None,
     sender_id: Any = 0,
     msg_link: Optional[str] = None,
+    header_name: Optional[str] = None,
+    chat_id: Any = None,
 ) -> Dict[str, Any]:
     """يبني نص البطاقة (نظيف) + كيانات الاسم — الصيغة المرجعية الموحدة v14.9.3:
 
@@ -473,14 +486,24 @@ def build_alert_entity_pack(
       «@username» (نفس الصيغة المرجعية) — والرابط من target دائماً.
     * بلا معرف حقيقي → «المرسل : غير معروف» — لا اختلاق معرفات.
     """
-    display = str(display_name or "").strip() or "مستخدم"
+    display = str(display_name or "").strip()
+    # v17.2 (الميزة الإلزامية): أسماء جهات الإرسال/الاستقبال (S_boot/B_Bot)
+    # ليست بيانات الرسالة الأصلية — لا تُعرض كاسم مرسل أبداً.
+    if _mc_forbidden_identity(display):
+        display = ""
+    display = display or "مستخدم"
     raw = str(message_text or "")
     if len(raw) > max(64, int(plain_budget)):
         raw = raw[: max(64, int(plain_budget)) - 1].rstrip() + "…"
 
     uname = getattr(target, "username", None) if target is not None else None
     _u = str(uname or "").strip().lstrip("@")
-    name_text = f"@{_u}" if (_u and _is_valid_username(_u)) else display
+    # v17.2: header_name النهائي من build_alert_html (الاسم + « — @username»)
+    # يتقدّم إن مُرّر — الاشتقاق القديم يبقى للمستدعين القدامى.
+    if header_name and str(header_name).strip():
+        name_text = str(header_name).strip()
+    else:
+        name_text = f"@{_u}" if (_u and _is_valid_username(_u)) else display
 
     try:
         uid = int(sender_id or 0)
@@ -488,9 +511,18 @@ def build_alert_entity_pack(
         uid = 0
     id_value = f"ID {uid}" if uid > 0 else ID_UNKNOWN_TEXT
 
+    # v17.2: سطر معرف المجموعة/القناة المصدر — قيمة حقيقية فقط (بلا معرف
+    # → لا سطر — لا اختلاق معرفات).
+    try:
+        _cid = int(chat_id) if chat_id is not None else 0
+    except Exception:
+        _cid = 0
+    chat_id_line = f"\n{CHAT_ID_LABEL}{_cid}" if _cid != 0 else ""
+
     plain_text = (
         f"{CARD_NAME_PREFIX}{name_text}"
         f"\n{SENDER_ID_LABEL}{id_value}"
+        f"{chat_id_line}"
         f"\n{MSG_TEXT_LABEL}\n{raw}"
     )
     link_clean = str(msg_link or "").strip()
