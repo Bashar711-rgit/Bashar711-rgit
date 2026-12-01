@@ -392,7 +392,7 @@ class _FakeAlertUI:
 
 
 def _card_plain_text() -> str:
-    """البطاقة كما يراها تيليجرام نصاً خاماً (بلا وسوم) — الصيغة المرجعية الموحدة v14.9.3."""
+    """البطاقة كما يراها تيليجرام نصاً خاماً (بلا وسوم) — الصيغة الدنيا v17.4."""
     data = {
         "sender_id": SENDER_ID, "sender_username": "Lara507",
         "sender_first_name": "هناء", "sender_last_name": "العنزي",
@@ -452,18 +452,20 @@ class TestDeliveryVerifierFixed:
         assert await m._verify_alertbot_delivery(ui, "") is False
 
     @pytest.mark.asyncio
-    async def test_bbot_header_signature_recognized(self, db: EnhancedDatabase):
-        """RC-4 (v14.9.3 — الصيغة المرجعية الموحدة): البطاقة الحالية تبدأ بسطر
-        «👤 …» — المُحقّق يتعرف عليها وحاجز الصدى يكتشفها؛ التوقيعات التاريخية
-        (B_Bot/المرسل:) تبقى مقبولة للبطاقات القديمة الموجودة في القناة."""
+    async def test_minimal_template_and_legacy_signatures(self, db: EnhancedDatabase):
+        """RC-4 (v17.4 — القالب الأدنى): بطاقتنا الجديدة نص خام — حاجز الصدى
+        الأساسي هو هوية القناة الهدف/المرسل الذاتي (بلا توقيع نصي ممكن).
+        التوقيعات التاريخية (👤/B_Bot/المرسل:) تبقى معترفاً بها للبطاقات
+        القديمة الموجودة في القناة."""
         plain = _card_plain_text()
-        assert plain.lstrip().startswith("👤 ")
-        assert mon._is_current_card_header(plain.lstrip()) is True
-        assert mon.is_alert_card_echo(plain) is True
+        assert plain == TEXT  # v17.4: النص الأصلي حرفياً — بلا توقيع نصي
         # التوقيعات التاريخية تبقى معترفاً بها (بطاقات القناة القديمة)
-        legacy = "B_Bot\nالمرسل: هناء العنزي\n\nنص الرسالة:\n\nنص"
-        assert mon._is_current_card_header(legacy) is True
+        legacy = "👤 هناء العنزي\nنص الرساله :\nنص"
+        assert mon._is_current_card_header(legacy.lstrip()) is True
         assert mon.is_alert_card_echo(legacy) is True
+        legacy2 = "B_Bot\nالمرسل: هناء العنزي\n\nنص الرسالة:\n\nنص"
+        assert mon._is_current_card_header(legacy2) is True
+        assert mon.is_alert_card_echo(legacy2) is True
         # رسالة مستخدم عادية ليست بطاقة أبداً
         assert mon.is_alert_card_echo("المرسل: عندك حل؟") is False
 
@@ -500,15 +502,16 @@ class TestUnifiedCardCompleteness:
                                 group_link="https://t.me/src_group")
 
     def test_card_has_bot_name_sender_and_label(self):
-        """البطاقة الكاملة — الصيغة المرجعية v17.3:
-        👤 ← نص الرساله : ← النص ← رابط الرساله : (المعرفات بالخلفية)"""
+        """البطاقة الكاملة — الصيغة الدنيا v17.4: النص الأصلي حرفياً فقط —
+        كل الترويسات والتسميات والروابط الظاهرة محذوفة نهائياً."""
         built = self._built()
         t = built["text"]
-        assert t.startswith('👤 <a href="https://t.me/Lara507">هناء العنزي — @Lara507</a>\n')  # v17.2
+        assert t == TEXT  # v17.4: النص الأصلي حرفياً
+        assert "👤" not in t
         assert "المرسل : " not in t
-        assert "\nنص الرساله :\n" in t
-        assert "\nرابط الرساله : https://t.me/src_group/531011" in t
-        assert TEXT in t
+        assert "نص الرساله :" not in t
+        assert "رابط الرساله :" not in t
+        assert "https://t.me/src_group" not in t  # الرابط في الزر حصراً
 
     def test_card_has_both_buttons_with_correct_targets(self):
         built = self._built()
@@ -519,25 +522,22 @@ class TestUnifiedCardCompleteness:
         assert by_text["مراسلة"]["url"] == "https://t.me/Lara507"
 
     def test_no_username_still_reachable_and_complete(self):
-        """بلا username: الاسم الظاهر رابط tg://user وزر المرسل باسم الظاهر موجود —
-        لا بيانات مختلقة (v14.9.3)."""
+        """بلا username: النص الأصلي حرفياً + زر «مراسلة» tg://user?id —
+        لا بيانات مختلقة (v17.4)."""
         built = self._built(sender_username=None)
         t = built["text"]
-        assert t.startswith('👤 <a href="tg://user?id=6079171409">هناء العنزي</a>\n')
+        assert t == TEXT
         assert "— @" not in t  # لا @username مُختلق
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
-        # v17.1: زر المرسل باسم الظاهر برابط tg://user?id (المرشّح الأول)
-        # (tg://user?id ممنوع في الأزرار — BUTTON_USER_INVALID؛ مرساة الاسم
-        # في النص تبقى tg://user?id كـmention مع fallback للنص العادي)
+        # v17.1: زر «مراسلة» برابط tg://user?id (المرشّح الأول)
         assert by_text["مراسلة"]["url"] == f"tg://user?id={SENDER_ID}"  # v17.2
 
     def test_long_text_truncated_with_marker_not_silently(self):
         """نص طويل جداً: يُقص مع علامة … وسجل تحذير — لا حذف صامت كامل
-        (القسم النصي قبل سطر الرابط الشرعي هو ما ينتهي بـ«…»)."""
+        (v17.4: النص كله = التنبيه)."""
         built = self._built(text="ا" * 5000)
-        body = built["text"].rsplit("\nرابط الرساله :", 1)[0]
-        assert body.rstrip().endswith("…")
+        assert built["text"].rstrip().endswith("…")
 
     def test_arabic_content_preserved_verbatim(self):
         """النص العربي يصل كما ورد (بعد فك الترميز) — بلا تحريف المعنى."""

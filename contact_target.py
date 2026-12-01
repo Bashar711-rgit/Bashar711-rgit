@@ -114,6 +114,40 @@ MSG_LINK_LABEL = "رابط الرساله : "  # سطر رابط الرسالة 
 SENDER_DASH = " — "               # توقيع تاريخي — اختبارات/توافق فقط
 ID_UNKNOWN_TEXT = "غير معروف"     # بلا معرف حقيقي — لا اختلاق
 
+# ══ v17.4 (طلب المالك — قالب التنبيه الأدنى): رسالة وسائط/نص فارغ ══
+# تيليجرام يرفض رسالة فارغة؛ الوصف الواضح الصادق هو الآلية المعتمدة —
+# لا تنبيه فارغ ولا تعطّل للنظام. النوع يُشتق من media_type عند توفره.
+MEDIA_ONLY_PLACEHOLDER = "📎 رسالة وسائط بلا نص"
+_MEDIA_BODY_ICONS = {"photo": "📷", "document": "📄", "webpage": "🔗", "other": "📎"}
+_MEDIA_BODY_NAMES = {"photo": "صورة", "document": "مرفق", "webpage": "رابط", "other": "وسائط"}
+# v17.4: نص القالب يُرسل عبر parse_mode="html" في كل المسارات الحالية —
+# نفس خرائط التهراب في config.HTML_ESCAPE (لا استيراد دائري).
+_HTML_ESCAPE_MAP = str.maketrans({'"': "&quot;", "&": "&amp;", "<": "&lt;", ">": "&gt;"})
+
+
+def escape_alert_body(text: Any) -> str:
+    """تهريب HTML لنص جسم التنبيه — نفس خرائط config.InputSanitizer."""
+    try:
+        return str(text or "").translate(_HTML_ESCAPE_MAP)
+    except Exception:
+        return ""
+
+
+def resolve_alert_body_text(message_text: Any, media_type: Any = None) -> str:
+    """v17.4 — جسم التنبيه: النص الأصلي كما ورد حرفياً (عربي/إنجليزي/أرقام/
+    رموز/أسطر)؛ بلا نص (رسالة وسائط أو نص فارغ) → وصف واضح صادق بدل تنبيه
+    فارغ مرفوض من تيليجرام — بلا اختلاق محتوى وبلا تعطيل للنظام."""
+    try:
+        raw = str(message_text or "")
+    except Exception:
+        raw = ""
+    if raw.strip():
+        return raw
+    _mt = str(media_type or "").strip().lower()
+    if _mt in _MEDIA_BODY_NAMES:
+        return f"{_MEDIA_BODY_ICONS[_mt]} رسالة {_MEDIA_BODY_NAMES[_mt]} بلا نص"
+    return MEDIA_ONLY_PLACEHOLDER
+
 
 def build_username_suffix(username: Any = None) -> str:
     try:
@@ -473,80 +507,38 @@ def build_alert_entity_pack(
     msg_link: Optional[str] = None,
     header_name: Optional[str] = None,
     chat_id: Any = None,
+    media_type: Any = None,
 ) -> Dict[str, Any]:
-    """يبني نص البطاقة (نظيف) + كيانات الاسم — الصيغة المرجعية v17.3:
+    """يبني نص البطاقة — الصيغة الدنيا الإلزامية v17.4 (طلب المالك):
 
-        👤 {الاسم}
-        نص الرساله :
-        {النص الأصلي}
-        رابط الرساله : {رابط حقيقي فقط — يُحذف السطر إن لم يوجد}
+        {النص الأصلي كما ورد حرفياً}
 
-    * v17.3 (طلب المالك): معرف المرسل ومعرف المجموعة لا يُعرَضا في نص
-      البطاقة — يعملان في الخلفية حصراً (الأزرار/قاعدة البيانات/اللوغ).
-    * name_text: المرسل بلا username يظهر باسمه، ومع username يُعرض
-      «@username» (نفس الصيغة المرجعية) — والرابط من target دائماً.
+    * العناصر المحذوفة نهائياً من نص التنبيه: ترويسة اسم المرسل،
+      «نص الرساله :»، «رابط الرساله :»، الرابط كنص ظاهر، معرف المرسل،
+      أسماء قنوات التنبيهات (S_boot/B_Bot)، «🏷 قاعدة:» — وأي ترويسة
+      أو تسمية أخرى.
+    * البيانات تبقى داخلياً عاملة: sender_id/username/روابط المراسلة
+      والرسالة/chat_id/msg_id — في الأزرار وقاعدة البيانات واللوج.
+    * display_name/rule_tag/name_url_override/sender_id/msg_link/header_name
+      بقيت في التوقيع لتوافق المستدعين — لم تعد تُكوّن نصاً ظاهراً.
+    * النص المُعاد مُهرَّب HTML (parse_mode="html" في كل المسارات الحالية
+      لأن formatting_entities=None دائماً بعد إزالة مرساة الاسم).
     """
-    display = str(display_name or "").strip()
-    # v17.2 (الميزة الإلزامية): أسماء جهات الإرسال/الاستقبال (S_boot/B_Bot)
-    # ليست بيانات الرسالة الأصلية — لا تُعرض كاسم مرسل أبداً.
-    if _mc_forbidden_identity(display):
-        display = ""
-    display = display or "مستخدم"
-    raw = str(message_text or "")
+    del display_name, rule_tag, name_url_override, sender_id, msg_link, header_name, chat_id
+    raw = resolve_alert_body_text(message_text, media_type)
     if len(raw) > max(64, int(plain_budget)):
         raw = raw[: max(64, int(plain_budget)) - 1].rstrip() + "…"
 
-    uname = getattr(target, "username", None) if target is not None else None
-    _u = str(uname or "").strip().lstrip("@")
-    # v17.2: header_name النهائي من build_alert_html (الاسم + « — @username»)
-    # يتقدّم إن مُرّر — الاشتقاق القديم يبقى للمستدعين القدامى.
-    if header_name and str(header_name).strip():
-        name_text = str(header_name).strip()
-    else:
-        name_text = f"@{_u}" if (_u and _is_valid_username(_u)) else display
+    plain_text = escape_alert_body(raw)
 
-    # v17.3 (طلب المالك): المعرفات (sender_id/chat_id) لا تُعرض في نص
-    # البطاقة — تعمل في الخلفية حصراً (الأزرار/قاعدة البيانات/اللوغ).
-
-    plain_text = (
-        f"{CARD_NAME_PREFIX}{name_text}"
-        f"\n{MSG_TEXT_LABEL}\n{raw}"
-    )
-    link_clean = str(msg_link or "").strip()
-    if link_clean and link_clean != "#":
-        plain_text += f"\n{MSG_LINK_LABEL}{link_clean}"
-
+    # v17.4: بلا مرساة اسم في القالب → لا كيانات formatting إطلاقاً
+    # (clickable=False صادق — النقر يأتي من الأزرار المرفقة لا من النص).
     entities: List[Any] = []
-
-    try:
-        name_off = utf16_len(CARD_NAME_PREFIX)
-        name_len = utf16_len(name_text)
-        name_url = (str(name_url_override).strip() if name_url_override else None) or (
-            target.selected_url if target is not None else None
-        )
-        if target is not None and name_url and MessageEntityTextUrl is not None:
-            entities.append(
-                MessageEntityTextUrl(offset=name_off, length=name_len, url=name_url)
-            )
-    except Exception as e:
-        logger.debug(f"contact_target entity pack failed: {type(e).__name__}: {e}")
-        entities = []
-
-    suffix = ""
-    if rule_tag:
-        suffix = f"\n\n🏷 قاعدة: {str(rule_tag)}"
-    if suffix:
-        plain_text += suffix
 
     return {
         "plain_text": plain_text,
         "formatting_entities": entities or None,
-        "clickable": bool(
-            target is not None
-            and ((str(name_url_override).strip() if name_url_override else None)
-                 or target.selected_url)
-            and any(type(e).__name__ == "MessageEntityTextUrl" for e in entities)
-        ),
+        "clickable": False,
     }
 
 

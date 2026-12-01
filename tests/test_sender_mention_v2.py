@@ -477,29 +477,22 @@ def _wire_monitor(db, m: EnhancedAccountMonitor, client: FakeClient) -> None:
 
 @pytest.mark.asyncio
 async def test_do_send_advances_to_next_tier_on_invalid(db):
-    """Tier 1 hash invalid for the sending account → USER_ID_INVALID →
-    next tier succeeds. The alert is delivered WITH a real mention and the
-    text is identical to the frozen format."""
+    """v17.4 (القالب الأدنى): القالب بلا مرساة اسم → build_mention_entities
+    يعيد None → طبقة mention تُتخطى بأمان والمسار HTML العادي يسلّم التنبيه
+    بالنص الأصلي الحرفي والأزرار (لا فشل ولا رسالة مهدورة)."""
     client = FakeClient("Account 1", bad_hash=GOOD_HASH)
     client.set_chat(CHAT_ID, InputPeerUser(user_id=1, access_hash=2))
     m = _monitor(db, "Account 1", client)
     _wire_monitor(db, m, client)
     data = _alert_data(sender_id=555000201, text="ابغي حل اسيمنت فيزياءجة")
     await m._send_alert(data, "واجب", data["text"], "hash-1", {"rule_tag": None})
+    # v17.4: بلا مرساة اسم → لا محاولة mention إطلاقاً (المسار المباشر)
     mention_calls = [c for c in client.calls if c.get("formatting_entities")]
-    assert mention_calls, "a real-mention send must have been attempted"
-    # the successful call used a tier whose hash was NOT the bad one
-    final = mention_calls[-1]
-    ius = [e.user_id for e in final["formatting_entities"]
-           if isinstance(e, InputMessageEntityMentionName)]
-    assert ius and ius[0].user_id == data["sender_id"]
-    # the winning tier must NOT carry the hash the account rejected
-    assert getattr(ius[0], "access_hash", None) != GOOD_HASH
-    # wire text is the parsed v17.3 reference card: same content & field order
-    # (v17.3: معرف المرسل لا يُعرض في البطاقة — يعمل في الخلفية حصراً)
-    assert "أحمد" in final["text"]
-    assert "المرسل : " not in final["text"]
-    assert "نص الرساله :" in final["text"]
+    assert mention_calls == []
+    # الإرسال تم عبر المسار HTML العادي بنص القالب الأدنى الحرفي
+    assert any(c.get("parse_mode") == "html" for c in client.calls)
+    html_call = next(c for c in client.calls if c.get("parse_mode") == "html")
+    assert html_call["text"] == "ابغي حل اسيمنت فيزياءجة"
 
 
 @pytest.mark.asyncio
@@ -637,24 +630,20 @@ async def test_add_to_queue_signals_wakeup_event(db):
 
 @pytest.mark.asyncio
 async def test_alert_builder_output_is_mention_fixable(db):
-    """The REAL _build_alert output must be fixable by the mention builder
-    without any text change — the frozen contract, verified end-to-end.
-    v10.8: النمط الجديد — مرساة tg://user?id= تبقى في سطر 👤 فيُعيد
-    build_mention_entities استبدالها بـmention حقيقي."""
+    """v17.4 (القالب الأدنى): مخرج _build_alert الفعلي بلا مرساة اسم →
+    build_mention_entities يعيد None بأمان (لا شيء ليُصلح — النقر في
+    الأزرار) والمسار HTML العادي يرسل النص الأصلي الحرفي."""
     m = _monitor(db, "Account 1", FakeClient("Account 1"))
     sender = {"id": SENDER_ID, "display": "أحمد", "username": None, "access_hash": GOOD_HASH}
     chat = {"entity": None, "title": "مجموعة", "group_link": "#", "msg_link": "#",
             "id": CHAT_ID, "message_id": MSG_ID, "username": None}
     alert_text, _buttons = m._build_alert(sender, chat, "واجب", "محتاج حل واجب", {"rule_tag": None})
+    # v17.4: النص الأصلي حرفياً — بلا مرساة → لا mention fixer
+    assert alert_text == "محتاج حل واجب"
     out = build_mention_entities(alert_text, SENDER_ID, _iu(GOOD_HASH))
-    expected_text, _ = tg_html.parse(alert_text)
-    assert out is not None
-    assert out[0] == expected_text
-    mentions = _entities_by_type(out[1], InputMessageEntityMentionName)
-    assert len(mentions) == 1
-    assert mentions[0].user_id.access_hash == GOOD_HASH
-    # v10.8: النمط الجديد بلا blockquote — الاسم نفسه صار الـmention
-    assert "أحمد" in out[0]
+    assert out is None
+    # والأزرار محمولة كاملة (النقر فيها لا في النص)
+    assert _buttons
 
 
 @pytest.mark.asyncio

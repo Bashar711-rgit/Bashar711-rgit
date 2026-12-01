@@ -141,9 +141,9 @@ class TestMTProtoFirstBothButtons:
             {"text": "عرض الرسالة", "url": "https://t.me/g1group/9"},
             {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"},
         ]
-        # كيانات جاهزة (الاسم قابل للنقر) + حزمة الإصلاح الذاتي
-        assert client.sent[0]["entities"], "كيانات الاسم مطلوبة"
-        assert client.sent[0]["heal_pack"] is not None
+        # v17.4: بلا كيانات (النص الأدنى) وبلا حزمة إصلاح ذاتي — النقر بالأزرار
+        assert client.sent[0]["entities"] is None
+        assert client.sent[0]["heal_pack"] is None
         # العدادات
         assert _metric("mtproto_first_delivered") == m0 + 1
         assert _metric("tier_T6") == t0 + 1

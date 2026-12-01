@@ -44,6 +44,7 @@ from contact_target import (
     BOT_NAME_LINE,
     build_alert_entity_pack,
     build_display_name,
+    escape_alert_body,
     get_contact_metrics_snapshot,
     log_sender_resolution,
     metric_inc,
@@ -198,54 +199,36 @@ class TestContactTargetCore:
 
 class TestClickableName:
     def test_html_name_clickable_no_raw_url_visible(self):
-        """spec #3/#14: المستخدم يرى «👤 نواف محمد» فقط — الرابط داخل href
-        (الصيغة المرجعية الموحدة v14.9.3)."""
+        """v17.4 (القالب الأدنى): المستخدم يرى النص الأصلي حرفياً فقط —
+        بلا ترويسة ولا مرساة اسم ولا رابط ظاهر؛ النقر كله في الزرين."""
         built = build_alert_html(_data())
-        # السطر الظاهر: 👤 ثم الاسم بين وسوم الرابط (v17.3 — بلا سطر معرف)
-        assert built["text"].startswith("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n")
-        # لا رابط خام خارج الوسوم: بعد إزالة قيم href لا يبقى أي tg:// (رابط
-        # المرسل داخل href دائماً) — ولا أي t.me خارج سطر «رابط الرساله :»
-        # الشرعي (v14.9.3 يُظهر رابط الرسالة الحقيقي نصاً في سطره المخصص).
-        import re as _re
-        visible = _re.sub(r'href="[^"]*"', "", built["text"])
-        assert "tg://" not in visible
-        visible_without_link_line = visible.split("\nرابط الرساله :", 1)[0]
-        assert "https://t.me" not in visible_without_link_line
+        assert built["text"] == escape_alert_body("نص الرسالة الأصلي")
+        # لا مرساة ولا رابط خام إطلاقاً في النص
+        assert "<a " not in built["text"] and "tg://" not in built["text"]
+        assert "https://t.me" not in built["text"]
 
     def test_both_targets_share_selected_url(self):
-        """v17.1 (تحديث المالك): مرساة الاسم في النص = user_id_url، وزر
-        «مراسلة» = tg://user?id أيضاً (المرشّح الأول — يسلّمه مسار
-        MTProto-first). كلاهما من نفس ContactTarget — لا روابط مُختلقة."""
+        """v17.1 (تحديث المالك): زر «مراسلة» = tg://user?id (المرشّح الأول —
+        يسلّمه مسار MTProto-first) من نفس ContactTarget — لا روابط مُختلقة.
+        v17.4: بلا مرساة اسم في النص — الهدف والزر هما مصدر النقر."""
         built = build_alert_html(_data())
         t = built["contact_target"]
-        name_url = built["text"].split('href="')[1].split('"')[0]
+        assert t.user_id_url == f"tg://user?id={SENDER_ID}"
+        assert t.selected_url == t.user_id_url
         # v17.2: زر «مراسلة» بتسمية ثابتة (لا يعتمد على اسم الظاهر)
         button_url = next(
             b["url"] for b in built["buttons"][0] if b["text"] == "مراسلة"
         )
-        assert name_url == t.user_id_url
         assert button_url == f"tg://user?id={SENDER_ID}"
 
     def test_entity_pack_utf16_offsets(self):
-        """الكيانات تحسب offset/length بوحدات UTF-16 (عربي + إيموجي) —
-        الصيغة المرجعية الموحدة v14.9.3."""
+        """v17.4: حزمة الكيانات بلا كيانات — النص الأصلي الحرفي (مُهرَّب) —
+        النقر من الأزرار المرفقة لا من مرساة نصية."""
         t = resolve_contact_target(sender_id=SENDER_ID)
         pack = build_alert_entity_pack("نواف محمد", "نص الرسالة", t)
-        assert pack["clickable"] is True
-        ents = pack["formatting_entities"]
-        kinds = {type(e).__name__: e for e in ents}
-        name_ent = kinds["MessageEntityTextUrl"]
-        from contact_target import SENDER_LABEL as _SL
-        assert name_ent.offset == utf16_len(_SL)  # v14.9.3: بعد «👤 » (=3)
-        assert name_ent.length == utf16_len("نواف محمد")
-        # v14.7.0: رابط الكيان = selected_url (tg://user?id — مخطط موثّق
-        # لكل العملاء؛ يُصلَّح ذاتياً لرابط الرسالة عند رفض الخادم)
-        assert name_ent.url == f"tg://user?id={SENDER_ID}"
-        # القالب نفسه (v17.3): 👤 ← الاسم ← نص الرساله : ← النص — المعرفات بالخلفية
-        assert pack["plain_text"].startswith(
-            "👤 نواف محمد\nنص الرساله :\nنص الرسالة")
-        # كيان واحد فقط للاسم — بلا كيان ثانٍ للاسم البديل (v14.9.3)
-        assert len(ents) == 1
+        assert pack["clickable"] is False
+        assert pack["formatting_entities"] is None
+        assert pack["plain_text"] == "نص الرسالة"
 
     def test_entity_pack_without_target_plain(self):
         """بلا هدف → نص عادي بلا كيان رابط (فشل-آمن)."""
@@ -257,28 +240,25 @@ class TestClickableName:
         )
 
     def test_entity_pack_name_url_override(self):
-        """v11.3: name_url_override — حزمة الإصلاح الذاتي (رابط الرسالة
-        المصدر مكان رابط الاسم عند إسقاط الخادم لكيان tg://user)."""
+        """v17.4: name_url_override لم يعد يكوّن كياناً — الحزمة نص خام
+        (التوقيع محفوظ لتوافق المستدعين فقط)."""
         t = resolve_contact_target(sender_id=SENDER_ID, first_name="نواف", last_name="محمد")
         pack = build_alert_entity_pack(
             "نواف محمد", "نص الرسالة", t,
             name_url_override="https://t.me/c/1234567890/77",
         )
-        ents = pack["formatting_entities"]
-        name_ents = [e for e in ents if type(e).__name__ == "MessageEntityTextUrl"]
-        assert len(name_ents) == 1
-        assert name_ents[0].url == "https://t.me/c/1234567890/77"
-        from contact_target import SENDER_LABEL as _SL
-        assert name_ents[0].offset == utf16_len(_SL)
-        # النص الظاهر لا يتغير إطلاقاً — الرابط الداخلي فقط (v17.3 — بلا
-        # سطر معرف — المعرفات بالخلفية)
-        assert pack["plain_text"] == "👤 نواف محمد\nنص الرساله :\nنص الرسالة"
+        assert pack["formatting_entities"] is None
+        assert pack["plain_text"] == "نص الرسالة"
+        assert pack["clickable"] is False
 
     def test_entity_pack_rule_tag_appended(self):
+        """v17.4: سطر «🏷 قاعدة:» حُذف من النص الظاهر نهائياً — الحزمة
+        نص الرسالة الأصلي حرفياً فقط."""
         pack = build_alert_entity_pack("نواف", "نص",
                                        resolve_contact_target(sender_id=SENDER_ID),
                                        rule_tag="واجب فيزياء")
-        assert pack["plain_text"].endswith("\n\n🏷 قاعدة: واجب فيزياء")
+        assert pack["plain_text"] == "نص"
+        assert "🏷" not in pack["plain_text"] and "قاعدة" not in pack["plain_text"]
 
     def test_openmessage_kept_internally_in_pack(self):
         """spec #6: openmessage يبقى داخل الهدف — لا يظهر في النص ولا الكيانات."""
@@ -377,8 +357,8 @@ class TestAlertBotSend:
         assert ok is True and method == "username" and reason == ""
         sent = bot.calls[0]["payload"]
         assert sent["parse_mode"] == "HTML"
-        # v17.2: الاسم المعروض + Username معاً (بلا إخفاء الاسم) — v17.3: بلا سطر معرف
-        assert sent["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\n")
+        # v17.4: النص = النص الأصلي الحرفي — بلا ترويسة ولا مرساة اسم
+        assert sent["text"] == escape_alert_body("نص الرسالة الأصلي")
 
     @pytest.mark.asyncio
     async def test_send_user_id_button_without_username(self):
@@ -407,8 +387,8 @@ class TestAlertBotSend:
 
     @pytest.mark.asyncio
     async def test_client_fallback_carries_entity_pack(self):
-        """السبب الجذري: الطبقة الاحتياطية (MTProto) تمرر كيانات جاهزة عبر
-        formatting_entities — tg://user?id لا يُحذف صامتًا بعد الآن."""
+        """الطبقة الاحتياطية (MTProto) ترسل نفس النص الأدنى (v17.4) —
+        بلا كيانات formatting والنقر كله في الأزرار المرفقة."""
         sent: List[Any] = []
 
         class _Live:
@@ -421,16 +401,11 @@ class TestAlertBotSend:
         ok, method, _ = await bot.send(_data())
         assert ok is True and method == "mention_button"
         call = sent[0]
-        ents = call["kwargs"].get("formatting_entities")
-        assert ents, "الكيانات مطلوبة في المسار الاحتياطي"
-        assert any(
-            type(e).__name__ == "MessageEntityTextUrl"
-            and getattr(e, "url", "") == f"tg://user?id={SENDER_ID}"
-            for e in ents
-        )
-        # النص الظاهر في الطبقة الاحتياطية يطابق القالب (بلا وسوم HTML)
-        # v17.3: 👤 ثم الاسم ثم «نص الرساله :» ثم النص — المعرفات بالخلفية
-        assert call["text"].startswith("👤 نواف محمد\nنص الرساله :\n")
+        # v17.4: بلا كيانات — النص الأدنى نفسه
+        assert call["kwargs"].get("formatting_entities") is None
+        assert call["text"] == escape_alert_body("نص الرسالة الأصلي")
+        # والأزرار محمولة كما هي
+        assert call["buttons"]
 
     @pytest.mark.asyncio
     async def test_no_token_safe_fallback(self):
@@ -441,9 +416,9 @@ class TestAlertBotSend:
 
     @pytest.mark.asyncio
     async def test_alert_never_lost_on_avatar_failure(self):
-        """spec #21: الصورة optional — فشلها لا يمنع الاسم ولا الزر."""
+        """spec #21: الصورة optional — فشلها لا يمنع النص ولا الزر."""
         built = build_alert_html(_data(sender_photo_available=False))
-        assert built["text"].startswith("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n")
+        assert built["text"] == escape_alert_body("نص الرسالة الأصلي")
         assert "مراسلة" in [b["text"] for b in built["buttons"][0]]  # v17.2
 
 
@@ -596,18 +571,18 @@ class TestMultiAccountMerge:
 
 class TestSpecTenCases:
     def test_case1_username_plus_uid(self):
-        """Test 1: username=@iesk1 + user_id → اسم clickable + زر موجود."""
+        """Test 1: username=@iesk1 + user_id → نص أصلي حرفي + زر موجود
+        برابط t.me (v17.4 — بلا ترويسة في النص)."""
         built = build_alert_html(_data(sender_id=123456789, sender_username="@iesk1"))
-        assert 'href="https://t.me/iesk1"' in built["text"]
+        assert built["text"] == escape_alert_body("نص الرسالة الأصلي")
         assert {"text": "مراسلة", "url": "https://t.me/iesk1"} in built["buttons"][0]  # v17.2
-        # v17.2: الاسم الظاهر + @username معاً والرابط t.me — v17.3: بلا سطر معرف
-        assert built["text"].startswith("👤 <a href=\"https://t.me/iesk1\">نواف محمد — @iesk1</a>\n")
 
     def test_case2_no_username_uid_5601276336(self):
-        """Test 2: username=None + user_id=5601276336 → clickable عبر user_id."""
+        """Test 2: username=None + user_id=5601276336 → زر tg://user?id.
+        v17.4: المعرف في الخلفية والأزرار — لا مرساة في النص."""
         built = build_alert_html(_data(sender_id=5601276336, sender_first_name="نواف",
                                        sender_last_name=None))
-        assert 'href="tg://user?id=5601276336"' in built["text"]
+        assert "<a " not in built["text"]  # بلا مرساة اسم في القالب الأدنى
         # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
         assert "tg://user?id=5601276336" in [b["url"] for b in built["buttons"][0]]
         assert "— @" not in built["text"]  # بلا username → لا لاحقة مُختلقّة
@@ -616,9 +591,8 @@ class TestSpecTenCases:
         """Test 3: username=None + user_id=1630216165 → نفس المطلوب."""
         built = build_alert_html(_data(sender_id=1630216165, sender_first_name="أحمد",
                                        sender_last_name=None))
-        assert 'href="tg://user?id=1630216165"' in built["text"]
-        # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
         assert "tg://user?id=1630216165" in [b["url"] for b in built["buttons"][0]]
+        assert built["contact_method"] == "mention_button"
 
     def test_case4_cached_user_no_api(self):
         """Test 4: cached → لا API request — مغطى في TestEntityCache.test_cache_hit_no_api_request."""
@@ -771,14 +745,14 @@ class TestMetrics:
 
 class TestFinalTemplate:
     def test_exact_shape(self):
-        """الشكل النهائي الفعّال — الصيغة المرجعية v17.3:
-        👤 ← نص الرساله : ← النص ← رابط الرساله : ←
-        [زر المرسل (الاسم الظاهر)][جروب]. المعرفات في الخلفية حصراً."""
+        """الشكل النهائي الفعّال — الصيغة الدنيا v17.4 (طلب المالك):
+        النص الأصلي حرفياً + [ عرض الرسالة ][ مراسلة ]. كل الترويسات
+        والتسميات والمعرفات والروابط الظاهرة محذوفة نهائياً."""
         built = build_alert_html(_data())
-        expected_head = ("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>"
-                         "\nنص الرساله :\nنص الرسالة الأصلي"
-                         "\nرابط الرساله : https://t.me/c/111222333/4242")
-        assert built["text"] == expected_head
+        assert built["text"] == escape_alert_body("نص الرسالة الأصلي")
+        for banned in ("👤", "نص الرساله :", "رابط الرساله :", "المرسل : ",
+                       "المحادثة : ", "B_Bot", "S_boot", "🏷"):
+            assert banned not in built["text"], f"ممنوع ظهوره: {banned}"
         assert [[b["text"] for b in row] for row in built["buttons"]] == [
             ["عرض الرسالة", "مراسلة"]  # v17.2: التخطيط المعتمد
         ]
@@ -797,9 +771,8 @@ class TestFinalTemplate:
                                         last_name="محمد")
         text, buttons = m._build_alert(sender, chat, "واجب", "النص", {},
                                        contact_target=target)
-        assert text == ("👤 <a href=\"tg://user?id=5601276336\">نواف محمد</a>\n"
-                        "نص الرساله :\nالنص"
-                        "\nرابط الرساله : https://t.me/c/111222333/4242")
+        # v17.4: النص الأدنى الحرفي — القالب واحد عبر كل المسارات
+        assert text == escape_alert_body("النص")
         # v14.9.3 + v16.5.0: نفس اللوحة لكل المسارات (زر المرسل باسمه الظاهر ← جروب برابط الرسالة)
         assert buttons == [[
             # v17.2: [ عرض الرسالة ] [ مراسلة ] — مرشّح المعرّف tg://user?id

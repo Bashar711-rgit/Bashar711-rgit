@@ -42,7 +42,7 @@ from alert_bot import (
     build_alert_html,
     _emit_alert_log,
 )
-from contact_target import build_alert_entity_pack
+from contact_target import build_alert_entity_pack, escape_alert_body
 from message_context import (
     build_sender_contact_url,
     contact_candidates,
@@ -56,6 +56,8 @@ SPEC_ID_ONLY = 2046424818
 SPEC_CHAT = "KFU_P5"
 SPEC_MSG_ID = 160721
 SPEC_CHAT_ID = -1001234567890
+# v17.4: نص الرسالة الأصلي المرجعي — التنبيه = نصه الحرفي (مُهرَّب)
+SPEC_TEXT = "عندي عرض مشروع ناجح ومضمون"
 
 
 def _row_of(built: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -238,11 +240,12 @@ class TestMandatoryButtons:
         assert all(not u or not u.startswith("tg://") for u in all_urls)
 
     def test_view_button_is_message_link(self):
-        """«عرض الرسالة» يفتح رابط الرسالة الأصلية — الرابط في الزر = النص."""
+        """«عرض الرسالة» يفتح رابط الرسالة الأصلية — v17.4: الرابط في الزر
+        حصراً (لا يظهر نصاً في التنبيه)."""
         built = build_alert_html(_data())
         expected = f"https://t.me/{SPEC_CHAT}/{SPEC_MSG_ID}"
         assert _view_btn(built)["url"] == expected
-        assert expected in built["text"]
+        assert expected not in built["text"]  # v17.4: لا رابط ظاهر في النص
 
     def test_view_button_root_fallback_without_msg_id(self):
         """غياب msg_id → جذر القروب بدل الحذف (v17.1 محفوظ)."""
@@ -285,9 +288,10 @@ class TestMandatoryButtons:
 
 class TestMandatorySenderMatrix:
     def test_case1_sender_with_username_and_id(self):
+        """v17.4: الهوية كلها في الخلفية (button_kwargs + الزر) — النص أصلي حرفي."""
         built = build_alert_html(_data())
-        assert f"https://t.me/{SPEC_USERNAME}" in built["text"]
-        # v17.3: المعرف بالخلفية (button_kwargs) — لا عرض في البطاقة
+        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert f"https://t.me/{SPEC_USERNAME}" not in built["text"]
         assert f"ID {SPEC_USERNAME_ID}" not in built["text"]
         assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
         assert _contact_btn(built)["url"] == f"https://t.me/{SPEC_USERNAME}"
@@ -295,25 +299,28 @@ class TestMandatorySenderMatrix:
     def test_case2_sender_without_username_with_id(self):
         built = build_alert_html(_data(sender_id=SPEC_ID_ONLY,
                                        sender_username=None))
-        assert f"tg://user?id={SPEC_ID_ONLY}" in built["text"]
+        assert built["text"] == escape_alert_body(SPEC_TEXT)
         assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_ID_ONLY}"
 
     def test_case3_single_char_name(self):
-        """اسم حرف واحد — يُعرض كما هو، بلا قيم وهمية (v17.3: بلا عرض ID)."""
+        """اسم حرف واحد — بلا قيم وهمية (v17.4: الاسم لا يُعرض أصلاً)."""
         built = build_alert_html(_data(sender_display="F", sender_username=None))
-        assert ">F</a>" in built["text"]
+        assert built["text"] == escape_alert_body(SPEC_TEXT)
         assert "ID " not in _visible(built["text"])
         assert "@None" not in built["text"] and "@Unknown" not in built["text"]
+        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
 
     def test_case4_arabic_name(self):
         built = build_alert_html(_data(sender_display="ام تهاني",
                                        sender_username=None))
-        assert ">ام تهاني</a>" in built["text"]
+        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
 
     def test_case5_english_name(self):
         built = build_alert_html(_data(sender_display="Um Tahani",
                                        sender_username=None))
-        assert ">Um Tahani</a>" in built["text"]
+        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
 
     def test_case6_username_letters_digits_underscore(self):
         for u in ("NADA_SALEH_AL_ATEEQ2", "qiiwuii", "user_99X"):
@@ -321,9 +328,9 @@ class TestMandatorySenderMatrix:
             assert _contact_btn(built)["url"] == f"https://t.me/{u}"
 
     def test_case7_missing_or_invalid_username(self):
-        """يوزرنيم مفقود/غير صالح → الاسم والID طبيعيان بلا @None/@Unknown."""
+        """يوزرنيم مفقود/غير صالح → زر tg://user?id — بلا @None/@Unknown."""
         built = build_alert_html(_data(sender_username=None))
-        assert ">ام تهاني</a>" in built["text"]
+        assert built["text"] == escape_alert_body(SPEC_TEXT)
         assert "@None" not in built["text"]
         built2 = build_alert_html(_data(sender_username="bad user!"))
         assert "@bad user!" not in built2["text"]
@@ -361,40 +368,47 @@ class TestMandatorySenderMatrix:
 
 class TestSenderIdentityPreserved:
     def test_card_shows_name_username_id_link_chat(self):
-        """حفظ وعرض: الاسم + Username + رابط الرسالة — v17.3: المعرفات
-        (ID المرسل ومعرف المحادثة) تعمل في الخلفية حصراً ولا تُعرض في
-        البطاقة؛ تُحفظ في أعمدة قاعدة البيانات الكاملة لكل تنبيه."""
+        """حفظ داخلي كامل: الاسم + Username + المعرفات + رابط الرسالة —
+        v17.4: كلها في الخلفية (button_kwargs/الأزرار/قاعدة البيانات) ولا
+        شيء منها يُعرض في نص التنبيه."""
         built = build_alert_html(_data())
         t = built["text"]
-        assert ">ام تهاني — @NADA_SALEH_AL_ATEEQ2</a>" in t   # الاسم + Username
-        assert f"ID {SPEC_USERNAME_ID}" not in t      # v17.3: بلا عرض ID
-        assert f"المحادثة : " not in t                # v17.3: بلا عرض معرف المحادثة
+        assert t == escape_alert_body(SPEC_TEXT)   # النص الأصلي حرفياً
+        assert "ام تهاني" not in t                 # بلا اسم ظاهر
+        assert "@NADA_SALEH_AL_ATEEQ2" not in t    # بلا يوزرنيم ظاهر
+        assert f"ID {SPEC_USERNAME_ID}" not in t   # بلا عرض ID
+        assert "المحادثة : " not in t              # بلا عرض معرف المحادثة
         # والخلفية تحمل المعرفات كاملة (button_kwargs — مصدر الأزرار والسجل)
         assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
-        assert f"رابط الرساله : https://t.me/{SPEC_CHAT}/{SPEC_MSG_ID}" in t
+        assert built["msg_link"] == f"https://t.me/{SPEC_CHAT}/{SPEC_MSG_ID}"
 
     def test_card_without_username_shows_name_and_id_naturally(self):
-        """بلا username → الاسم طبيعياً — بلا @None/@Unknown (v17.3: بلا
-        عرض ID في البطاقة — يعمل في الخلفية)."""
-        t = build_alert_html(_data(sender_username=None))["text"]
-        assert ">ام تهاني</a>" in t
+        """بلا username → بلا @None/@Unknown في النص ولا في القيم المشتقة."""
+        built = build_alert_html(_data(sender_username=None))
+        t = built["text"]
+        assert t == escape_alert_body(SPEC_TEXT)
         assert "@None" not in t and "@Unknown" not in t
         assert "UNAVAILABLE" not in t and "NOT_APPLICABLE" not in t
+        assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
 
     def test_chat_id_line_absent_without_chat_id(self):
         built = build_alert_html(_data(chat_id=None))
         assert "المحادثة :" not in built["text"]
 
     def test_name_clickable_with_valid_link(self):
-        """اسم المرسل قابل للنقر عند توفر رابط صالح (المعرف بالخلفية)."""
+        """v17.4: بلا مرساة اسم في النص — الوصول للمرسل عبر زر «مراسلة»
+        الصحيح لكل تنبيه (t.me/yوزرنيم أو tg://user?id)."""
         built = build_alert_html(_data())
-        assert '<a href="https://t.me/NADA_SALEH_AL_ATEEQ2">' in built["text"]
+        assert "<a " not in built["text"]
+        assert _contact_btn(built)["url"] == f"https://t.me/{SPEC_USERNAME}"
         built2 = build_alert_html(_data(sender_id=SPEC_ID_ONLY,
                                         sender_username=None))
-        assert f'<a href="tg://user?id={SPEC_ID_ONLY}">' in built2["text"]
+        assert "<a " not in built2["text"]
+        assert _contact_btn(built2)["url"] == f"tg://user?id={SPEC_ID_ONLY}"
 
     def test_entity_pack_same_header_and_chat_line(self):
-        """مسار MTProto الاحتياطي: نفس الترويسة — v17.3: بلا معرفات معروضة."""
+        """مسار MTProto الاحتياطي: نفس النص الأدنى (v17.4) — المعرفات
+        كلها بالخلفية ولا شيء يُعرض."""
         built = build_alert_html(_data())
         pack = build_alert_entity_pack(
             built["display"], "نص", built["contact_target"],
@@ -403,7 +417,8 @@ class TestSenderIdentityPreserved:
             header_name=built["header_name"],
             chat_id=SPEC_CHAT_ID,
         )
-        assert f"👤 ام تهاني — @{SPEC_USERNAME}" in pack["plain_text"]
+        assert pack["plain_text"] == "نص"
+        assert "👤" not in pack["plain_text"]
         assert f"المحادثة : " not in pack["plain_text"]
         assert f"ID {SPEC_USERNAME_ID}" not in pack["plain_text"]
 
@@ -424,11 +439,11 @@ class TestForbiddenIdentityNames:
         assert not is_forbidden_identity_name(None)
 
     def test_s_boot_never_displayed_as_sender(self):
-        """اسم قناة الاستقبال لا يُعرض كاسم المرسل الأصلي — بلا رابط وهمي."""
+        """اسم قناة الاستقبال لا يظهر في نص التنبيه إطلاقاً (v17.4)."""
         built = build_alert_html(_data(sender_display="S_boot",
                                        sender_username=None))
         assert "S_boot" not in built["text"]
-        assert "مرسل غير محدد" in built["text"]
+        assert built["text"] == escape_alert_body(SPEC_TEXT)
     def test_b_bot_never_displayed_as_sender(self):
         built = build_alert_html(_data(sender_display="B_Bot",
                                        sender_username=None))

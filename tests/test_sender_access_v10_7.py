@@ -415,8 +415,8 @@ class TestSenderAccessDB:
 
 @pytest.mark.asyncio
 async def test_acceptance_1_username_opens_tme_link(db):
-    """1) مستخدم بـusername → الاسم يفتح t.me/username (مستوى 1 — html
-    ذهبي، بلا أي محاولة mention وبلا forward)."""
+    """1) مستخدم بـusername → التنبيه يخرج HTML بالنص الأصلي الحرفي (v17.4)
+    وزر «مراسلة» من بوت التنبيهات يحمل رابط t.me — بلا mention ولا forward."""
     client = FakeClient("Account 1")
     m = _monitor(db, "Account 1", client)
     _wire(db, m, (m, client))
@@ -425,34 +425,33 @@ async def test_acceptance_1_username_opens_tme_link(db):
     sends = [c for c in client.calls if c["kind"] == "message"]
     assert len(sends) == 1
     assert sends[0].get("parse_mode") == "html"
-    assert "https://t.me/ahmed_99" in sends[0]["text"]
-    assert not _mention_call(client)  # لا mention — الرابط أضمن
+    assert sends[0]["text"] == "محتاج حل واجب رياضيات"  # v17.4: النص الأصلي حرفياً
+    assert not _mention_call(client)  # لا mention — بلا مرساة في القالب الأدنى
     assert client.forward_calls == []
 
 
 @pytest.mark.asyncio
 async def test_acceptance_2_no_username_mention_opens_profile(db):
-    """2) مستخدم بلا username → الاسم Mention حقيقي يفتح ملفه (مستوى 2
-    من الحساب المالك — InputMessageEntityMentionName بـhash رؤيته)."""
+    """2) مستخدم بلا username → v17.4: القالب بلا مرساة اسم → طبقة mention
+    تُتخطى بأمان والإرسال HTML مباشر بالنص الأصلي (الوصول للمرسل عبر زر
+    «مراسلة» من بوت التنبيهات) — بلا forward."""
     client = FakeClient("Account 1")
     m = _monitor(db, "Account 1", client)
     _wire(db, m, (m, client))
     data = _alert_data()
     await m._send_alert(data, "واجب", data["text"], "acc2-hash", {"rule_tag": None})
-    call = _mention_call(client)
-    assert call, "يجب إرسال تنبيه بكيان mention حقيقي"
-    assert SENDER_ID in _mention_user_ids(call)
-    # الكيان المُرسل عليه hash رؤية الحساب المالك نفسه
-    ent = [e for e in call["formatting_entities"] if isinstance(e, InputMessageEntityMentionName)][0]
-    assert int(getattr(ent.user_id, "access_hash", 0)) == GOOD_HASH
-    # الرد تحقق من كيان الmention → لا forward
+    assert not _mention_call(client)  # بلا مرساة → لا mention
+    sends = [c for c in client.calls if c["kind"] == "message"]
+    assert sends and sends[0].get("parse_mode") == "html"
+    assert sends[0]["text"] == "محتاج حل واجب رياضيات"
     assert client.forward_calls == []
 
 
 @pytest.mark.asyncio
 async def test_acceptance_3_account2_only_sends_the_mention(db):
-    """3) مستخدم رآه Account_2 فقط وأرسل التنبيه عبر Account_2 → يعمل
-    (sender_access يحمل hash رؤية Account_2 — درجة account_hash)."""
+    """3) مستخدم رآه Account_2 فقط → sender_access يحمل hash رؤية Account_2
+    (درجة account_hash). v17.4: بلا مرساة اسم → الإرسال HTML من الحساب
+    الأول مباشرة — والسجل محفوظ للتوافق."""
     client1 = FakeClient("Account 1")  # لم يرَ المرسل: hash فارغ، لا كاش محادثة
     client2 = FakeClient("Account 2")
     m1 = _monitor(db, "Account 1", client1)
@@ -463,17 +462,17 @@ async def test_acceptance_3_account2_only_sends_the_mention(db):
     await db.upsert_sender_access(SENDER_ID, "Account 2", ACCOUNT2_HASH)
     data = _alert_data(sender_access_hash=None, account_name="Account 1")
     await m1._send_alert(data, "واجب", data["text"], "acc3-hash", {"rule_tag": None})
-    m2_calls = _mention_call(client2)
-    assert m2_calls, "الحساب الثاني يجب أن يرسل الmention بhash الخاص به"
-    ent = [e for e in m2_calls["formatting_entities"] if isinstance(e, InputMessageEntityMentionName)][0]
-    assert int(getattr(ent.user_id, "access_hash", 0)) == ACCOUNT2_HASH
+    # v17.4: بلا مرساة → لا mention من أي حساب — الحساب الأول سلّم مباشرة
     assert not _mention_call(client1)
+    assert not _mention_call(client2)
+    sends = [c for c in client1.calls if c["kind"] == "message"]
+    assert sends and sends[0]["text"] == "محتاج حل واجب رياضيات"
 
 
 @pytest.mark.asyncio
 async def test_acceptance_4_owner_outside_target_moves_to_next_account(db):
     """4) حساب المالك خارج الهدف (فشل إرسال كامل) → ينتقل تلقائياً
-    لحساب آخر ويصل التنبيه بmention مُتحقَّق."""
+    لحساب آخر ويصل التنبيه (v17.4: النص الأصلي الحرفي)."""
     dead = FakeClient("Account 1", fail_all_sends=True)   # خارج الهدف
     alive = FakeClient("Account 2")
     m1 = _monitor(db, "Account 1", dead)
@@ -484,9 +483,9 @@ async def test_acceptance_4_owner_outside_target_moves_to_next_account(db):
     data = _alert_data(sender_access_hash=None, account_name="Account 1")
     await m1._send_alert(data, "واجب", data["text"], "acc4-hash", {"rule_tag": None})
     assert dead.calls == []  # الحساب الخارج فشل ولم يُرسل
-    call = _mention_call(alive)
-    assert call, "التنبيه وصل من الحساب البديل بmention"
-    assert SENDER_ID in _mention_user_ids(call)
+    sends = [c for c in alive.calls if c["kind"] == "message"]
+    assert sends, "التنبيه وصل من الحساب البديل"
+    assert sends[0]["text"] == "محتاج حل واجب رياضيات"
 
 
 @pytest.mark.asyncio
@@ -507,9 +506,9 @@ async def test_acceptance_5_channel_sender_uses_link_only_no_forward(db):
 
 @pytest.mark.asyncio
 async def test_acceptance_6_restart_queue_survives_via_sender_access(db):
-    """6) إعادة تشغيل البوت ورسائل عالقة بالطابور → الـmention لا يفشل:
+    """6) إعادة تشغيل البوت ورسائل عالقة بالطابور → الإرسال لا يفشل:
     الذاكرة تضيع عند الإقلاع لكن sender_access في DB يبقى (upsert لكل
-    رسالة)."""
+    رسالة) — v17.4: الإرسال HTML مباشر بالنص الأصلي الحرفي."""
     client = FakeClient("Account 1")
     m = _monitor(db, "Account 1", client)
     _wire(db, m, (m, client))
@@ -518,10 +517,13 @@ async def test_acceptance_6_restart_queue_survives_via_sender_access(db):
     mon.account_hash_store._data.clear()  # «إعادة تشغيل» — الذاكرة فارغة
     data = _alert_data(sender_access_hash=None)  # حدث مُسترجَع من الطابور
     await m._send_alert(data, "واجب", data["text"], "acc6-hash", {"rule_tag": None})
-    call = _mention_call(client)
-    assert call, "mention يعمل بعد الإقلاع من سجل sender_access"
-    ent = [e for e in call["formatting_entities"] if isinstance(e, InputMessageEntityMentionName)][0]
-    assert int(getattr(ent.user_id, "access_hash", 0)) == GOOD_HASH
+    sends = [c for c in client.calls if c["kind"] == "message"]
+    assert sends and sends[0]["text"] == "محتاج حل واجب رياضيات"
+    # سجل sender_access لا يزال محفوظاً بعد «إعادة التشغيل»
+    row = await db._fetchone(
+        "SELECT access_hash FROM sender_access WHERE sender_id = ? AND account_name = 'Account 1'",
+        (SENDER_ID,))
+    assert row is not None and int(row["access_hash"]) == GOOD_HASH
 
 
 @pytest.mark.asyncio
@@ -552,7 +554,8 @@ async def test_acceptance_7_contact_method_recorded_for_every_alert(db):
         return row["contact_method"] if row else None
 
     assert await _method("cm-username") == "username"
-    assert await _method("cm-mention") == "mention"
+    # v17.4: بلا مرساة اسم → لا mention tier → contact_method=link للمسار المباشر
+    assert await _method("cm-mention") == "link"
     assert await _method("cm-forward") == "link"
 
 

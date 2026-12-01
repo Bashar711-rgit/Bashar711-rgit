@@ -409,20 +409,19 @@ class TestEntryPoint:
 # ═══════════════════════════════════════════════════════════════════════════
 class TestFrozenBuilderIntegration:
     async def test_alert_from_enriched_chat_info(self, monitor):
-        """التنبيه النهائي من بيانات مُحلّى — الصيغة المرجعية الموحدة v14.9.3:
-        «👤 {الاسم}» + «نص الرساله :» + سطر «رابط الرساله :» (v17.3 —
-        المعرفات في الخلفية حصراً) — والأزرار من بوت التنبيهات فقط."""
+        """التنبيه النهائي من بيانات مُحلّى — الصيغة الدنيا v17.4: النص الأصلي
+        حرفياً — بلا ترويسة ولا تسميات ولا سطر رابط — والهوية/الروابط في
+        الخلفية والأزرار."""
         sender = {"id": 777000111, "display": "أحمد", "username": "ahmed_99", "access_hash": None}
         chat = {"entity": None, "title": "مجموعة الطلاب", "id": -1001234567890,
                 "message_id": 789, "username": "mygroup",
                 "group_link": "https://t.me/mygroup", "msg_link": "https://t.me/mygroup/789"}
         alert, buttons = monitor._build_alert(sender, chat, "واجب", "نص التنبيه", {"msg_hash": "h1"})
-        # v17.2: الاسم الظاهر + @username معاً والاسم رابط
-        assert alert.startswith('👤 <a href="https://t.me/ahmed_99">أحمد — @ahmed_99</a>\n')
-        assert '\nنص الرساله :\nنص التنبيه' in alert
+        # v17.4: النص الأصلي حرفياً — بلا أي إضافات
+        assert alert == "نص التنبيه"
         assert '💬' not in alert and '<blockquote>' not in alert
-        # سطر الرابط الشرعي (رابط رسالة حقيقي من المحلّل)
-        assert '\nرابط الرساله : https://t.me/mygroup/789' in alert
+        assert '👤' not in alert and "ahmed_99" not in alert
+        assert 'https://t.me/mygroup/789' not in alert  # الرابط في الزر حصراً
         # v17.2: نفس اللوحة لكل المسارات — [ عرض الرسالة ] [ مراسلة ]
         assert buttons == [[
             {"text": "عرض الرسالة", "url": "https://t.me/mygroup/789"},
@@ -430,16 +429,19 @@ class TestFrozenBuilderIntegration:
         ]]
 
     async def test_no_username_uses_recovered_db_username(self, monitor):
-        """مرسل بلا username في الحدث لكن له اسم محفوظ → الاسم الظاهر
-        «@recovered_user» برابط t.me العالمي بدل مرساة tg:// الميتة
-        (الإجراء #1 يعمل فعلياً — الصيغة المرجعية الموحدة v14.9.3)."""
+        """مرسل بلا username في الحدث لكن له اسم محفوظ → زر «مراسلة»
+        برابط t.me العالمي (v17.4 — الهوية في الخلفية/الأزرار)."""
         sender = {"id": 777000111, "display": "سارة", "username": "recovered_user", "access_hash": None}
         chat = {"entity": None, "title": None, "id": -1001234567890,
                 "message_id": 456, "username": None,
                 "group_link": "https://t.me/c/1234567890", "msg_link": "https://t.me/c/1234567890/456"}
-        alert, _ = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h2"})
-        # v17.2: الاسم المعروض + اليوزرنيم المستعاد معاً (بلا اختلاق)
-        assert alert.startswith('👤 <a href="https://t.me/recovered_user">سارة — @recovered_user</a>\n')
+        alert, buttons = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h2"})
+        # v17.4: النص الأصلي حرفياً + زر «مراسلة» باليوزرنيم المستعاد
+        assert alert == "نص"
+        assert buttons == [[
+            {"text": "عرض الرسالة", "url": "https://t.me/c/1234567890/456"},
+            {"text": "مراسلة", "url": "https://t.me/recovered_user"},
+        ]]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -530,7 +532,7 @@ class TestSpecScenarios:
             _restore()
 
     async def test_missing_access_hash_keeps_id_anchor(self, resolver, monitor):
-        """access_hash مفقود → لا openmessage — مرساة tg://user?id= كما هي."""
+        """access_hash مفقود → لا openmessage — زر «مراسلة» tg://user?id= كما هي."""
         _restore = _nav_export_enabled(False)
         try:
             data, chat, uname = await self._run(
@@ -539,10 +541,11 @@ class TestSpecScenarios:
                 sender_username=None,
             )
             assert uname is None
-            # البنّاء المتجمّد يحافظ على سلوكه: بلا username وبلا hash → tg://user
+            # البنّاء المتجمّد يحافظ على سلوكه: بلا username وبلا hash → زر tg://user
             sender = {"id": 777000111, "display": "خالد", "username": None, "access_hash": None}
-            alert, _ = monitor._build_alert(sender, chat, "ك", "ن", {"msg_hash": "h3"})
-            assert 'href="tg://user?id=777000111"' in alert
+            alert, buttons = monitor._build_alert(sender, chat, "ك", "ن", {"msg_hash": "h3"})
+            assert alert == "ن"  # v17.4: النص الأصلي حرفياً
+            assert "tg://user?id=777000111" in [b["url"] for row in buttons for b in row]
         finally:
             _restore()
 
@@ -820,17 +823,18 @@ class TestHardenSenderAnchor:
         assert out.replace('href="https://t.me/c/123/9"', 'href="tg://user?id=42"') == html
 
     def test_integration_build_alert_no_username(self, monitor):
-        """تكامل مع البانِر المجمد: تنبيه بلا username + رابط رسالة صالح →
-            المرساة النهائية تقود للرسالة المصدر بدل المرساة الميتة."""
+        """تكامل مع البانِر المجمد: harden_sender_anchor عدي التأثير على
+        القالب الأدنى (v17.4 — بلا مرساة في النص؛ النقر في الأزرار)."""
         sender = {"id": 777000111, "display": "سارة", "username": None, "access_hash": None}
         chat = {"entity": None, "title": "ق", "id": -1001234567890, "message_id": 456,
                 "username": None, "group_link": "https://t.me/c/1234567890",
                 "msg_link": "https://t.me/c/1234567890/456"}
-        alert, _ = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h3"})
-        assert 'href="tg://user?id=777000111"' in alert          # الشكل المجمد قبل التصلب
+        alert, buttons = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h3"})
+        assert alert == "نص"                                  # v17.4: النص الأصلي حرفياً
         hardened = harden_sender_anchor(alert, 777000111, chat["msg_link"])
-        assert 'href="https://t.me/c/1234567890/456"' in hardened
-        assert "سارة" in hardened
+        assert hardened == alert  # بلا مرساة → جراحة نصية عدي التأثير
+        # الوصول للمرسل عبر زر «مراسلة» tg://user?id (الخلفية)
+        assert "tg://user?id=777000111" in [b["url"] for row in buttons for b in row]
 
 
 # ═══════════════════════════════════════════════════════════════════════════

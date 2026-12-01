@@ -4,35 +4,21 @@
 deploys. These tests pin the EXACT expected text/buttons produced by
 the current code.
 
-⚠️ v17.3 (2026-12) — GOLDEN UPDATED BY OWNER DECISION «المعرفات في الخلفية»:
+⚠️ v17.4 (2026) — GOLDEN UPDATED BY OWNER DECISION «القالب الأدنى»:
 نمط واجهة موحد لكل التنبيهات دون استثناء (parse_mode=HTML):
 
-    سطر 1:  👤 {@username | الاسم}   — الاسم نفسه رابط
-    سطر 2:  نص الرساله :
-    {النص الأصلي كاملاً}
-    رابط الرساله : {رابط حقيقي فقط — بلا رابط يُحذف السطر كلياً}
+    {النص الأصلي كما ورد حرفياً}   — بلا أي ترويسة أو تسمية أو معرف
 
-    (v17.3: معرف المرسل ومعرف المجموعة لا يُعرَضان — يعملان في الخلفية:
-    بناء الأزرار، أعمدة قاعدة البيانات الكاملة لكل تنبيه، اللوغ، ردّ callback.)
+حُذفت نهائياً من النص الظاهر: ترويسة اسم المرسل (👤 …)، «نص الرساله :»،
+«رابط الرساله :» والرابط كنص ظاهر، معرف المرسل، أسماء قنوات التنبيهات
+(S_boot/B_Bot)، «🏷 قاعدة:» — وأي ترويسة أخرى.
+
+البيانات كلها تبقى داخلياً عاملة: المعرفات/الروابط تُبنى منها الأزرار،
+وقاعدة البيانات (v17.3) تحفظ كل بيانات كل تنبيه.
 
     [ عرض الرسالة ] [ مراسلة ]   ← التخطيط المعتمد (v17.2)
 
-SENDER:
-  - username:  الاسم الظاهر = @username برابط https://t.me/{u}
-  - بدونه:     الاسم الظاهر = الاسم برابط tg://user?id=ID
-    (إن أُسقط الكيان من الخادم يُصلح تلقائياً برابط الرسالة المصدر —
-     v11.3 self-heal، انظر test_bot_api_heals_dropped_name_entity).
-
-الأزرار (التخطيط المرجعي): Inline Keyboard صف واحد أسفل كل تنبيه مباشرة:
-
-    [ @username ] [ جروب ]
-
-  - زر المرسل مع username: نصه «@username» ورابطه t.me/{u} — زر URL
-    عالمي. بلا username: نصه اسم الظاهر (مثل «سارة») بنفس وسيلة الوصول
-    (tg://user?id)؛ «مراسلة» آخر احتياط بلا اسم إطلاقاً (v14.9.3).
-  - زر «جروب»: يفتح المجموعة المصدر (دعوة ← t.me/{u} ← t.me/c/{inner}).
-    بلا رابط قروب: زر «عرض الرسالة» برابط الرسالة إن وجد.
-
+الأزرار (التخطيط المرجعي): Inline Keyboard صف واحد أسفل كل تنبيه مباشرة.
 تُبنى حصراً عبر الدالة المركزية alert_bot.build_alert_buttons وترسل عبر
 بوت التنبيهات (Bot API). حسابات المستخدمين لا ترسل أزراراً — _build_alert
 يعيد buttons=None دائماً. النسخ بالضغط على نص الرسالة.
@@ -51,21 +37,17 @@ if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
 from config import CFG  # noqa: E402
+from contact_target import escape_alert_body  # noqa: E402
 from monitors import EnhancedAccountMonitor  # noqa: E402
 from alert_bot import build_alert_html  # noqa: E402
 
 import pytest  # noqa: E402
 
 
-# ── GOLDEN OUTPUT (v17.3 — المعرفات في الخلفية، الأزرار [ عرض الرسالة ] [ مراسلة ]) ──
+# ── GOLDEN OUTPUT (v17.4 — القالب الأدنى: النص الأصلي حرفياً + الأزرار) ──
 GOLDEN = {
     "S1_username_chat": {
-        "alert": (
-            '👤 <a href="https://t.me/ahmed_99">أحمد محمد — @ahmed_99</a>'
-            '\nنص الرساله :\n'
-            'أبي مساعدة في واجب الاحصاء ضروري'
-            '\nرابط الرساله : https://t.me/mygroup/123'
-        ),
+        "alert": escape_alert_body("أبي مساعدة في واجب الاحصاء ضروري"),
         # أزرار بوت التنبيهات: صف واحد بالتخطيط المعتمد v17.2
         "bot_buttons": [
             {"text": "عرض الرسالة", "url": "https://t.me/mygroup/123"},
@@ -73,12 +55,7 @@ GOLDEN = {
         ],
     },
     "S2_private_chat": {
-        "alert": (
-            '👤 <a href="tg://user?id=777000222">سارة</a>'
-            '\nنص الرساله :\n'
-            'أبي مساعدة في واجب الاحصاء ضروري'
-            '\nرابط الرساله : https://t.me/c/1234567890/456'
-        ),
+        "alert": escape_alert_body("أبي مساعدة في واجب الاحصاء ضروري"),
         "bot_buttons": [
             # بلا username: مرشّح المعرّف الأول tg://user?id — MTProto-first
             {"text": "عرض الرسالة", "url": "https://t.me/c/1234567890/456"},
@@ -86,23 +63,14 @@ GOLDEN = {
         ],
     },
     "S3_no_username_hash": {
-        "alert": (
-            '👤 <a href="tg://user?id=888000333">خالد</a>'
-            '\nنص الرساله :\n'
-            'أبي مساعدة في واجب الاحصاء ضروري'
-        ),
-        # بلا روابط → تُحذف أزرار التنقل بصدق (لا روابط وهمية) — ولا سطر رابط
+        "alert": escape_alert_body("أبي مساعدة في واجب الاحصاء ضروري"),
+        # بلا روابط → تُحذف أزرار التنقل بصدق (لا روابط وهمية)
         "bot_buttons": [
             {"text": "مراسلة", "url": "tg://user?id=888000333"},  # v17.2
         ],
     },
     "S4_unknown_title": {
-        "alert": (
-            '👤 <a href="https://t.me/user_x">مستخدم — @user_x</a>'
-            '\nنص الرساله :\n'
-            'أبي مساعدة في واجب الاحصاء ضروري'
-            '\nرابط الرساله : https://t.me/eng_group/789'
-        ),
+        "alert": escape_alert_body("أبي مساعدة في واجب الاحصاء ضروري"),
         "bot_buttons": [
             {"text": "عرض الرسالة", "url": "https://t.me/eng_group/789"},
             {"text": "مراسلة", "url": "https://t.me/user_x"},  # v17.2
@@ -239,8 +207,9 @@ class TestAlertRegression:
             assert buttons == [GOLDEN["S1_username_chat"]["bot_buttons"]]
             assert "cnt_abc123" not in alert
             assert "copy_abc123" not in alert
-            # سطر القاعدة (ميزة محفوظة) يُلاحق في النهاية بعد البطاقة
-            assert "🏷 قاعدة: قاعدة" in alert
+            # v17.4: سطر «🏷 قاعدة:» حُذف من النص الظاهر نهائياً (أي تسمية ممنوعة)
+            assert "🏷 قاعدة:" not in alert
+            assert alert == GOLDEN["S1_username_chat"]["alert"]
         finally:
             object.__setattr__(CFG, "ALERT_BUTTONS_ENABLED", old)
 
@@ -283,11 +252,10 @@ class TestAlertRegression:
         assert len(kb) == 1 and kb[0] == GOLDEN["S1_username_chat"]["bot_buttons"]
 
     @pytest.mark.asyncio
-    async def test_bot_api_heals_dropped_name_entity(self, monitor):
-        """v11.3 — السبب الجذري للشكوى «الاسم غير قابل للنقر»: Bot API يقبل
-        الرسالة لكنه يُسقط كيان tg://user?id عندما لا يعرف البوت المرسل.
-        الاستجابة بلا text_link عند موضع الاسم → editMessageText فوري:
-        نفس النص والأزرار، ورابط الاسم = رابط الرسالة المصدر (يفتح دائماً)."""
+    async def test_bot_api_never_edits_minimal_template(self, monitor):
+        """v17.4 (القالب الأدنى): بلا ترويسة اسم في القالب → فحص قابلية
+        نقر الاسم أُلغي نهائياً — لا editMessageText إطلاقاً حتى مع استجابة
+        بلا كيانات، ولا إعادة كتابة لنص نظيف (النقر كله في الزرين)."""
         from alert_bot import AlertBot
 
         class _DroppingBot(AlertBot):
@@ -297,11 +265,8 @@ class TestAlertRegression:
 
             async def _post(self, method, payload):
                 self.methods.append((method, dict(payload)))
-                if method == "sendMessage":
-                    # استجابة بدون كيان الاسم — أُسقط من الخادم
-                    return 200, {"ok": True, "result": {"message_id": 22, "entities": []}}
-                # editMessageText
-                return 200, {"ok": True, "result": {"message_id": 22}}
+                # استجابة بدون أي كيانات — بلا مرساة اسم لا يهم الأمر
+                return 200, {"ok": True, "result": {"message_id": 22, "entities": []}}
 
         bot = _DroppingBot()
         ok, method, reason = await bot.send(
@@ -310,17 +275,18 @@ class TestAlertRegression:
             msg_link="https://t.me/c/1234567890/456", group_link="https://t.me/c/1234567890",
         )
         assert ok is True and reason == ""
-        # الاسم لم يصل قابلاً للنقر → تسجيل صادق
-        assert method == "text_only"
+        # القالب الأدنى: بلا مرساة اسم → method يبقى الحقيقي (زر tg://user مرفق)
+        assert method == "mention_button"
+        # لا editMessageText — التنبيه النظيف لا يُعاد كتابته أبداً
         methods = [m for m, _ in bot.methods]
-        assert "editMessageText" in methods
-        edit_payload = next(p for m, p in bot.methods if m == "editMessageText")
-        # نفس النص لكن رابط الاسم صار رابط الرسالة المصدر (v14.9.3 — الاسم الظاهر لا يتغير)
-        assert edit_payload["text"].startswith('👤 <a href="https://t.me/c/1234567890/456">سارة</a>\n')
-        assert "نص الرساله :" in edit_payload["text"]
-        assert "<blockquote>" not in edit_payload["text"]
-        # نفس الأزرار بقيت على الرسالة المعدّلة — زر المرسل (اسم الظاهر) ثم زر جروب
-        row = edit_payload["reply_markup"]["inline_keyboard"][0]
+        assert methods == ["sendMessage"]
+        sent_payload = bot.methods[0][1]
+        # النص الأصلي حرفياً (v17.4) والأزرار كاملة
+        assert sent_payload["text"] == escape_alert_body(TEXT)
+        assert "نص الرساله :" not in sent_payload["text"]
+        assert "👤" not in sent_payload["text"]
+        assert "<blockquote>" not in sent_payload["text"]
+        row = sent_payload["reply_markup"]["inline_keyboard"][0]
         # v17.2: [ عرض الرسالة ] [ مراسلة ] — مرشّح المعرّف tg://user?id
         assert row[0]["text"] == "عرض الرسالة"
         assert "https://t.me/c/1234567890/456" in [b["url"] for b in row]
