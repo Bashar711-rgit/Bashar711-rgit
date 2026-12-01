@@ -1513,3 +1513,21 @@ PostgreSQL الدائمة: **عادت ومُثبتة** (اتصال + كتابة 
 **ر2 (B_Bot):** التشخيص — الشيفرة لا تكتب B_Bot منذ v14.5.1 (بناء القالب v17.4 بلا أي ترويسة؛ grep كامل موثق في التحقق المسبق). السطر الأزرق في لقطة المالك = توقيع الناشر من تيليجرام نفسه فوق منشورات القناة — علاجه إعداد القناة (تعديل ← المشرفون ← إيقاف «توقيع الرسائل»/«إظهار منشئي المنشورات»)، وهو إعداد يملكه المالك لا الكود. الاختبار test_alert_no_bbot.py يثبت: البطاقة والنظام بلا B_Bot حتى لو اسم المرسل B_Bot، وecho guard التاريخي باقٍ.
 
 **الحدود المعترف بها (مواصفة §12):** tg://user?id لمرسل بلا username (بديله via_message/tg_user مع reach_class)، t.me/c لغير الأعضاء (بديله invite خلف موافقة المالك)، أزرار inline من حسابات المستخدمين (السلّم نصي)، دقة الزر المرفوض داخل Bot API (المصنف احتمالي موثق)، التكرار بعد مهلة غامضة (بديله dup-check الاختياري + dedup message_hash)، قياس نقرات URL (بديله reach_class في الإيصال).
+
+## v17.5-fix — إغلاق الفجوة بين خطوة الاختبارات والسويت الكاملة (التشغيل الكامل كخطوة إلزامية)
+
+### التشخيص (التشغيل الكامل الأول بعد step10: 88 فشلاً = 53 خط أساس + 35 جديداً)
+الملفات الجديدة الستة كانت خضراء عند step9 لأنها رُكضت **ملفاتَ متجاورة** لا داخل السويت الكاملة. التشغيل الكامل كشف علتين:
+
+1. **علة إنتاجية حقيقية في `add_alert_immediate` (فرع planned-finalize)**: حين يوجد صف PLANNED مُدرج قبل الإرسال (حزمة د)، كان إنهاء التسليم يُحدّث أعمدة الإيصال فقط (delivery_state/final_transport/bot_message_id/buttons_delivered) — **بدون تحديث أعمدة البيانات الفعلية**. النتيجة: `contact_method` يبقى `sender_target.target_type` لحظة التخطيط (`user_id`) بدل الطريقة المرفقة فعلاً (`mention_button`/`link`/`username`) — خرق مباشر لعقد v10.8/v17.2/v17.3 (الاختبارات: test_alert_bot_v10_8 + test_sender_access_v10_7 ×3 + test_alert_ui_v11 TestNameEntityHeal ×3 — 7 فشلات).
+2. **هشاشة اختبارية ×2**: (أ) `asyncio.get_event_loop().run_until_complete(run())` في الملفات الستة الجديدة — ينهار RuntimeError بعد أي اختبار async يديره pytest-asyncio في العملية نفسها (loop السياسة يصير مفقوداً/مغلقاً) — 28 استدعاءً. (ب) الملفات الأربعة التي تنشئ `EnhancedDatabase()` مباشرة كانت تظن أن `os.environ["DB_FILE"]` لكل ملف يعزلها — لكن conftest يضبط DB_FILE **قبل** استيراد config فيقرأه CFG مرة واحدة: كل الملفات تشارك `_test_bot.db` فعلياً، وصفوف PLANNED المتروكة من ملف تتسرب إلى `claim_alerts_for_delivery` في ملف آخر (5 صفوف بدل 1).
+
+### الإصلاح
+1. **database.py** — فرع planned-finalize في `add_alert_immediate`: تحديث أعمدة البيانات الفعلية من سجل ما بعد الإرسال (contact_method/sender_username/sender_display/sender_contact_url/message_id/msg_link/group_link/chat_username/topic_id/buttons_json — نفس أعمدة INSERT على المحركين) قبل bump المرسل الواحد. دلالات بلا تغيير: التكرار المسلّم فعلاً (DELIVERED_*) لا يُلمس حرفياً.
+2. **الملفات الستة**: `asyncio.get_event_loop().run_until_complete(run())` → `asyncio.run(run())` (نشأة loop طازجة لكل اختبار — بلا اعتماد على حالة السياسة).
+3. **الملفات الأربعة** (dashboard/db_receipts/outbox/resend): fixture autouse `_v175_fresh_db_file` يحذف ملف CFG.DB_FILE الفعلي (+wal/shm) قبل كل اختبار — عزل حقيقي مطابق لنواة الملفات.
+4. **test_alert_ui_v11**: تأكيدات `assert ok is True` الثلاث على `AlertBotClient.send_buttons` → `assert ok` (truthiness) — العقد الموثق §5.9: الإيصال SendReceipt (ok+message_id+اللوحة المسلّمة) truthy لا `True` حرفياً.
+
+### النتيجة الكمية
+- **السويت الكاملة: 1440 اختباراً — 1387 ناجحاً، 53 فاشلاً = خط الأساس المعروف حرفياً (test_dashboard_v15_1 ×39 + v15_7 ×11 + v15_8 ×3) — صفر فشل جديد، و+90 اختباراً على أساس v17.1 (1350).**
+- درس مُوثق: «الملفات الجديدة خضراء» لا يُقاس إلا داخل السويت الكاملة — التشغيل الكامل شرط قبول كل حزمة قادمة.

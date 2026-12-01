@@ -4093,6 +4093,42 @@ class EnhancedDatabase:
                     )
                     state = (row or {}).get("delivery_state") or ""
                     if state in ("", "PLANNED", "SENDING", "RETRY_WAIT", "HELD_NO_BOT", "FAILED_FINAL"):
+                        # v17.5-fix: القيم الفعلية بعد الإرسال هي مصدر الحقيقة —
+                        # الصف المخطط حمل contact_method من sender_target.target_type
+                        # لحظة التخطيط (user_id/username/...)؛ العقد منذ v10.8/v17.2:
+                        # العمود يعكس الطريقة المرفقة فعلاً (mention_button/link/
+                        # username/...). نفس أعمدة INSERT (بيانات بناء الأزرار v17.3).
+                        try:
+                            _fin_params = (
+                                (rec.contact_method or "")[:20],
+                                (rec.sender_username or "")[:255],
+                                (rec.sender_display or "")[:255],
+                                (rec.sender_contact_url or "")[:500],
+                                int(rec.message_id or 0),
+                                (rec.msg_link or "")[:500],
+                                (rec.group_link or "")[:500],
+                                (rec.chat_username or "")[:255],
+                                int(rec.topic_id or 0),
+                                (rec.buttons_json or "")[:2000],
+                            )
+                            if self.db_type == "sqlite":
+                                await self._execute(
+                                    "UPDATE alerts SET contact_method = ?, sender_username = ?, "
+                                    "sender_display = ?, sender_contact_url = ?, message_id = ?, "
+                                    "msg_link = ?, group_link = ?, chat_username = ?, topic_id = ?, "
+                                    "buttons_json = ? WHERE message_hash = ?",
+                                    _fin_params + (rec.message_hash,),
+                                )
+                            else:
+                                await self._pool.execute(
+                                    "UPDATE alerts SET contact_method = $1, sender_username = $2, "
+                                    "sender_display = $3, sender_contact_url = $4, message_id = $5, "
+                                    "msg_link = $6, group_link = $7, chat_username = $8, topic_id = $9, "
+                                    "buttons_json = $10 WHERE message_hash = $11",
+                                    *_fin_params, rec.message_hash,
+                                )
+                        except Exception as _fin_upd_err:
+                            logger.debug(f"add_alert_immediate planned-data update skipped: {type(_fin_upd_err).__name__}: {str(_fin_upd_err)[:120]}")
                         try:
                             sid = int(rec.sender_id or 0)
                             ts = float(rec.timestamp or time.time())

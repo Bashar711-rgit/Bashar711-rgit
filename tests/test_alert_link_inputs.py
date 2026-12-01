@@ -67,7 +67,7 @@ def test_chat_info_event_username_survives_entity_failure():
         title = None
 
     m._entity_cache[chat_id] = _NoneEntity()
-    info = asyncio.get_event_loop().run_until_complete(
+    info = asyncio.run(
         m._chat_info(None, chat_id, 3, chat_username="event_user"))
     assert info["username"] == "event_user"
     assert info["link_quality"] == "public"
@@ -78,7 +78,7 @@ def test_chat_info_member_only_when_no_username():
     m = _monitor()
     chat_id = -1001234567890
     m._entity_cache[chat_id] = _Entity(username=None)
-    info = asyncio.get_event_loop().run_until_complete(
+    info = asyncio.run(
         m._chat_info(None, chat_id, 55))
     assert info["link_quality"] == "member_only"
     assert info["msg_link"].startswith("https://t.me/c/1234567890/55")
@@ -89,7 +89,7 @@ def test_chat_info_uncertain_when_message_but_no_link():
     m = _monitor()
     chat_id = -555001  # مجموعة عادية (غير -100) بلا username
     m._entity_cache[chat_id] = _Entity(username=None)
-    info = asyncio.get_event_loop().run_until_complete(
+    info = asyncio.run(
         m._chat_info(None, chat_id, 9))
     assert info["link_quality"] == "uncertain"
     assert info["msg_link"] == "#"
@@ -116,7 +116,7 @@ def test_chat_profile_cache_updated():
     m = _monitor()
     chat_id = -1001234567890
     m._entity_cache[chat_id] = _Entity(username="profiled_user")
-    asyncio.get_event_loop().run_until_complete(
+    asyncio.run(
         m._chat_info(None, chat_id, 1))
     prof = m._chat_profile_cache.get(chat_id)
     assert prof and prof.get("chat_username") == "profiled_user"

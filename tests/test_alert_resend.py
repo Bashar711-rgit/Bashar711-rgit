@@ -25,6 +25,24 @@ for _f in Path(PROJECT_DIR / "tests").glob("_test_resend.db*"):
 
 import database  # noqa: E402
 database.start_writer = lambda *a, **k: None  # noqa: E305
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _v175_fresh_db_file():
+    """v17.5-fix: الملفات تشارك ملف قاعدة الاختبار الفعلي (CFG.DB_FILE —
+    يُقرأ مرة واحدة عند استيراد config عبر conftest، فلا تأثير لتغيير
+    DB_FILE في رأس الملف). حذف الملف (+wal/shm) قبل كل اختبار يعزل
+    الاختبار عما تبقى في الملف من اختبارات أخرى — بلا تلوث صفوف PLANNED."""
+    _base = str(database.CFG.DB_FILE)
+    for _suf in ("", "-wal", "-shm"):
+        try:
+            Path(_base + _suf).unlink(missing_ok=True)
+        except OSError:
+            pass
+    yield
+
 from database import EnhancedDatabase, AlertRecord  # noqa: E402
 from dashboard.api import DashboardAPI, DashboardHTTPError  # noqa: E402
 
@@ -69,7 +87,7 @@ def test_double_click_single_send():
             assert api._acquire_resend_lock("rs1") is True  # بعد التحرير
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_resend_rejects_missing_alert():
@@ -85,7 +103,7 @@ def test_resend_rejects_missing_alert():
                 assert e.status == 404
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_resend_rebuild_marks_reconstructed():
@@ -114,7 +132,7 @@ def test_resend_rebuild_marks_reconstructed():
             assert rebuilt["msg_link"] == "https://t.me/old_group/42"
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_edit_mode_requires_bot_message_id():
@@ -136,7 +154,7 @@ def test_edit_mode_requires_bot_message_id():
                 assert e.status == 400
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_resend_mode_delivers_via_engine():
@@ -161,7 +179,7 @@ def test_resend_mode_delivers_via_engine():
             assert row["delivery_state"] == "DELIVERED_FULL"
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_normalize_chat_id_a5_shared():

@@ -80,7 +80,7 @@ def test_success_receipt_full_keyboard():
         assert r.buttons_delivered == 1  # من delivered_keyboard الفعلية
         assert r.transport == "bot_api" and r.tier == "T6"
         assert "[DELIVERY]" in r.to_log_line("ok") and "state=FULL" in r.to_log_line("ok")
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_not_member_triggers_heal_and_hold():
@@ -92,7 +92,7 @@ def test_not_member_triggers_heal_and_hold():
         assert r.error_class == "NOT_MEMBER"
         assert r.hold_ms > 0
         assert getattr(bot, "healed", False)  # الإصلاح الذاتي أُطلق
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_permanent_is_final_logged_failure():
@@ -101,7 +101,7 @@ def test_permanent_is_final_logged_failure():
                                 analysis={}, account_name="t")
         assert r.state == STATE_FAILED_FINAL and r.error_class == "PERMANENT"
         assert not r.ok
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_user_button_marks_rejection_memory():
@@ -111,7 +111,7 @@ def test_user_button_marks_rejection_memory():
         assert r.state == STATE_FAILED_FINAL and r.error_class == "USER_BUTTON"
         # ذاكرة الرفض سُجّلت (خصوصية → TTL طويل)
         assert tg_user_is_blocked(5)
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_tg_user_block_memory_ttl_classes():
@@ -126,7 +126,7 @@ def test_no_bot_transport_holds():
                                 analysis={}, account_name="t")
         assert r.state == STATE_HELD_NO_BOT
         assert r.degraded_reason == "no_bot_transport"
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_send_buttons_receipt_truthiness_compatible():

@@ -23,6 +23,24 @@ for _f in Path(PROJECT_DIR / "tests").glob("_test_receipts.db*"):
 
 import database  # noqa: E402
 database.start_writer = lambda *a, **k: None  # noqa: E305
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _v175_fresh_db_file():
+    """v17.5-fix: الملفات تشارك ملف قاعدة الاختبار الفعلي (CFG.DB_FILE —
+    يُقرأ مرة واحدة عند استيراد config عبر conftest، فلا تأثير لتغيير
+    DB_FILE في رأس الملف). حذف الملف (+wal/shm) قبل كل اختبار يعزل
+    الاختبار عما تبقى في الملف من اختبارات أخرى — بلا تلوث صفوف PLANNED."""
+    _base = str(database.CFG.DB_FILE)
+    for _suf in ("", "-wal", "-shm"):
+        try:
+            Path(_base + _suf).unlink(missing_ok=True)
+        except OSError:
+            pass
+    yield
+
 from database import EnhancedDatabase, AlertRecord  # noqa: E402
 
 
@@ -43,7 +61,7 @@ def test_migration_idempotent_on_reconnect():
         dcols = await db2._fetchall("PRAGMA table_info(alert_deliveries)")
         assert len(dcols) >= 19
         await db2.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_planned_row_exists_for_failed_alert():
@@ -67,7 +85,7 @@ def test_planned_row_exists_for_failed_alert():
             assert await db.insert_alert_planned(rec) is False
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_add_alert_immediate_finalizes_planned_with_single_sender_bump():
@@ -103,7 +121,7 @@ def test_add_alert_immediate_finalizes_planned_with_single_sender_bump():
             assert int(srow["alerts_sent"]) == 1
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_record_delivery_attempt_and_get_spec():
@@ -132,7 +150,7 @@ def test_record_delivery_attempt_and_get_spec():
             assert await db.get_alert_spec("missing") is None
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_retention_purges_deliveries_keeps_alert_row():
@@ -162,7 +180,7 @@ def test_retention_purges_deliveries_keeps_alert_row():
             assert arow["spec_json"] is None  # spec القديم مُسح
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_stats_last_hour_excludes_undelivered():
@@ -190,4 +208,4 @@ def test_stats_last_hour_excludes_undelivered():
             assert row is not None
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())

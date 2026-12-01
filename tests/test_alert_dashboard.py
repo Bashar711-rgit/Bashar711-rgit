@@ -24,6 +24,24 @@ for _f in Path(PROJECT_DIR / "tests").glob("_test_dash.db*"):
 
 import database  # noqa: E402
 database.start_writer = lambda *a, **k: None  # noqa: E305
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _v175_fresh_db_file():
+    """v17.5-fix: الملفات تشارك ملف قاعدة الاختبار الفعلي (CFG.DB_FILE —
+    يُقرأ مرة واحدة عند استيراد config عبر conftest، فلا تأثير لتغيير
+    DB_FILE في رأس الملف). حذف الملف (+wal/shm) قبل كل اختبار يعزل
+    الاختبار عما تبقى في الملف من اختبارات أخرى — بلا تلوث صفوف PLANNED."""
+    _base = str(database.CFG.DB_FILE)
+    for _suf in ("", "-wal", "-shm"):
+        try:
+            Path(_base + _suf).unlink(missing_ok=True)
+        except OSError:
+            pass
+    yield
+
 from database import EnhancedDatabase, AlertRecord  # noqa: E402
 from dashboard.api import DashboardAPI  # noqa: E402
 
@@ -59,7 +77,7 @@ def test_alerts_log_includes_receipt_fields():
             assert item["last_error_class"] == "PERMANENT"
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_alerts_log_delivery_state_filter():
@@ -81,7 +99,7 @@ def test_alerts_log_delivery_state_filter():
             assert "dash2" not in [i.get("message_hash") for i in out2["items"]]
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_alerts_stats_delivery_summary_from_new_fields():
@@ -105,7 +123,7 @@ def test_alerts_stats_delivery_summary_from_new_fields():
             assert delivery.get("buttons_delivered_total", 0) >= 2
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_alerts_stats_banner_low_full_rate():
@@ -131,4 +149,4 @@ def test_alerts_stats_banner_low_full_rate():
             assert any("full_rate" in r for r in banner.get("reasons", []))
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())

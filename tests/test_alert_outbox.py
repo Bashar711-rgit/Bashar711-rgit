@@ -23,6 +23,24 @@ for _f in Path(PROJECT_DIR / "tests").glob("_test_outbox.db*"):
 
 import database  # noqa: E402
 database.start_writer = lambda *a, **k: None  # noqa: E305
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _v175_fresh_db_file():
+    """v17.5-fix: الملفات تشارك ملف قاعدة الاختبار الفعلي (CFG.DB_FILE —
+    يُقرأ مرة واحدة عند استيراد config عبر conftest، فلا تأثير لتغيير
+    DB_FILE في رأس الملف). حذف الملف (+wal/shm) قبل كل اختبار يعزل
+    الاختبار عما تبقى في الملف من اختبارات أخرى — بلا تلوث صفوف PLANNED."""
+    _base = str(database.CFG.DB_FILE)
+    for _suf in ("", "-wal", "-shm"):
+        try:
+            Path(_base + _suf).unlink(missing_ok=True)
+        except OSError:
+            pass
+    yield
+
 from database import EnhancedDatabase, AlertRecord  # noqa: E402
 
 
@@ -52,7 +70,7 @@ def test_claim_atomicity_and_lease():
             assert len(claimed3) == 1
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_planned_to_delivered_lifecycle():
@@ -75,7 +93,7 @@ def test_planned_to_delivered_lifecycle():
             assert row["lease_until"] is None  # القفل محرر بعد الإنهاء
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_held_no_bot_claimable():
@@ -95,7 +113,7 @@ def test_held_no_bot_claimable():
             assert "out3" in hashes  # HELD_NO_BOT من حالات السحب (مواصفة §5.8)
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 def test_failed_final_not_claimed():
@@ -115,4 +133,4 @@ def test_failed_final_not_claimed():
             assert "out4" not in [r["message_hash"] for r in claimed]
         finally:
             await db.close()
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
