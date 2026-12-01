@@ -552,6 +552,47 @@ class _ConfigData:
     # يضمن اكتشاف فقدان العضوية قبل أول تنبيه بلا أزرار لا بعده.
     ALERT_BOT_MEMBERSHIP_TTL_S: int
 
+    # ══ v17.5 موثوقية أزرار التنبيهات (مواصفة المالك — إضافي فقط) ══
+    # كل سلوك جديد خلف علم؛ بإطفاء الأعلام يعود النظام لسلوكه السابق حرفياً.
+    # إصلاحات مدخلات الروابط (_chat_info usernames/event username + link_quality
+    # + انتظار إثراء المرسل + زر «👤 عبر الرسالة» للمرسل بلا username).
+    ALERT_LINK_FIXES_ENABLED: bool
+    # إيصالات التسليم: إدراج صف alerts بحالة PLANNED قبل الإرسال + أعمدة
+    # delivery_* + جدول alert_deliveries + الاحتفاظ ALERT_DELIVERY_RETENTION_DAYS.
+    ALERT_RECEIPTS_ENABLED: bool
+    # محرك التسليم الجديد: off = المسار القديم فقط | shadow = المخطط الجديد
+    # يعمل بجانب القديم ويسجّل الفروق بلا إرسال | on = المحرك الجديد يرسل فعلاً.
+    ALERT_DELIVERY_V2: str
+    # الإمهال عند فقدان عضوية البوت قبل التسليم المتدهور (ثوانٍ).
+    ALERT_BOT_HOLD_SECONDS: int
+    # زر «عرض الرسالة»: fallback = يظهر فقط حين لا يوجد رابط مجموعة (الحالي) |
+    # always = ثلاثة أزرار في الصف عند توفر الروابط (يتطلب موافقة المالك على التخطيط).
+    ALERT_VIEW_BUTTON_MODE: str
+    # تصدير روابط الدعوة للمصادر الخاصة (false حتى موافقة المالك — عمليات حية).
+    ALERT_INVITE_EXPORT_ENABLED: bool
+    # سقف انتظار إثراء المرسل قبل بناء زر «مراسلة» (ملّي ثانية) في مسار الإرسال.
+    ALERT_SENDER_WAIT_MS: int
+    # ذاكرة رفض tg://user?id: خصوصية 6 ساعات / عابرة 5 دقائق.
+    ALERT_TG_USER_BLOCK_TTL_PRIVACY_S: int
+    ALERT_TG_USER_BLOCK_TTL_TRANSIENT_S: int
+    # فحص التكرار الاختياري بعد مهلة غامضة (يبحث آخر رسائل الهدف عن سطر فريد).
+    ALERT_TIMEOUT_DUP_CHECK: bool
+    # إصلاح المتدهور (editMessageReplyMarkup) وإعادة الإرسال من اللوحة.
+    ALERT_REPAIR_ENABLED: bool
+    # احتفاظ صفوف alert_deliveries وspec_json القديمة (أيام) — دون حذف صف التنبيه.
+    ALERT_DELIVERY_RETENTION_DAYS: int
+    # إضافي موثّق (worklog): موضوع إرسال التنبيهات في الهدف إن كان منتدى —
+    # 0 = السلوك الحالي (General)؛ >1 يضيف message_thread_id لحِمْل Bot API.
+    ALERT_TARGET_TOPIC_ID: int
+    # كاناري العضوية الدوري (getChatMember للبوت كل 60 ث بلا رسائل اختبار).
+    ALERT_MEMBERSHIP_CANARY: bool
+    # معدل جولة عامل الـoutbox (ثوانٍ) وحد كل دفعة وعمر الأمان لصفوف PLANNED.
+    ALERT_OUTBOX_POLL_SECONDS: int
+    ALERT_OUTBOX_BATCH_LIMIT: int
+    ALERT_OUTBOX_PLANNED_GRACE_S: int
+    # سقف طول رابط زر مُتحقَّق (محافظ) — أي أطول يُستبعد من الترشيح.
+    ALERT_BUTTON_URL_MAX_LEN: int
+
     # ══ v15.1.0 Lightweight Control Dashboard ══
     # لوحة التحكم الخفيفة على نفس خادم aiohttp (صفر deps، صفر خيوط جديدة).
     # بيانات الدخول الافتراضية bashar / bashar123r (طلب المالك) وتُتجاوز
@@ -1020,6 +1061,25 @@ class Config:
             CAPTURE_SENDER_TIMEOUT_S=SecretManager.get_float("CAPTURE_SENDER_TIMEOUT_S", 0.4, required=False),
             CAPTURE_INPUT_TIMEOUT_S=SecretManager.get_float("CAPTURE_INPUT_TIMEOUT_S", 0.25, required=False),
             ALERT_BOT_MEMBERSHIP_TTL_S=SecretManager.get_int("ALERT_BOT_MEMBERSHIP_TTL_S", 300, required=False),
+            # ══ v17.5 موثوقية أزرار التنبيهات — الأعلام (مواصفة المالك §9) ══
+            ALERT_LINK_FIXES_ENABLED=SecretManager.get_bool("ALERT_LINK_FIXES_ENABLED", True),
+            ALERT_RECEIPTS_ENABLED=SecretManager.get_bool("ALERT_RECEIPTS_ENABLED", True),
+            ALERT_DELIVERY_V2=str(SecretManager.get("ALERT_DELIVERY_V2", "shadow", required=False) or "shadow").strip().lower(),
+            ALERT_BOT_HOLD_SECONDS=SecretManager.get_int("ALERT_BOT_HOLD_SECONDS", 180, required=False),
+            ALERT_VIEW_BUTTON_MODE=str(SecretManager.get("ALERT_VIEW_BUTTON_MODE", "fallback", required=False) or "fallback").strip().lower(),
+            ALERT_INVITE_EXPORT_ENABLED=SecretManager.get_bool("ALERT_INVITE_EXPORT_ENABLED", False),
+            ALERT_SENDER_WAIT_MS=SecretManager.get_int("ALERT_SENDER_WAIT_MS", 600, required=False),
+            ALERT_TG_USER_BLOCK_TTL_PRIVACY_S=SecretManager.get_int("ALERT_TG_USER_BLOCK_TTL_PRIVACY_S", 21600, required=False),
+            ALERT_TG_USER_BLOCK_TTL_TRANSIENT_S=SecretManager.get_int("ALERT_TG_USER_BLOCK_TTL_TRANSIENT_S", 300, required=False),
+            ALERT_TIMEOUT_DUP_CHECK=SecretManager.get_bool("ALERT_TIMEOUT_DUP_CHECK", False),
+            ALERT_REPAIR_ENABLED=SecretManager.get_bool("ALERT_REPAIR_ENABLED", True),
+            ALERT_DELIVERY_RETENTION_DAYS=SecretManager.get_int("ALERT_DELIVERY_RETENTION_DAYS", 14, required=False),
+            ALERT_TARGET_TOPIC_ID=SecretManager.get_int("ALERT_TARGET_TOPIC_ID", 0, required=False),
+            ALERT_MEMBERSHIP_CANARY=SecretManager.get_bool("ALERT_MEMBERSHIP_CANARY", True),
+            ALERT_OUTBOX_POLL_SECONDS=SecretManager.get_int("ALERT_OUTBOX_POLL_SECONDS", 10, required=False),
+            ALERT_OUTBOX_BATCH_LIMIT=SecretManager.get_int("ALERT_OUTBOX_BATCH_LIMIT", 10, required=False),
+            ALERT_OUTBOX_PLANNED_GRACE_S=SecretManager.get_int("ALERT_OUTBOX_PLANNED_GRACE_S", 120, required=False),
+            ALERT_BUTTON_URL_MAX_LEN=SecretManager.get_int("ALERT_BUTTON_URL_MAX_LEN", 512, required=False),
             # ══ v15.1.0 Control Dashboard ══
             DASHBOARD_ENABLED=SecretManager.get_bool("DASHBOARD_ENABLED", True),
             DASHBOARD_USERNAME=str(SecretManager.get("DASHBOARD_USERNAME", "bashar", required=False) or "bashar"),

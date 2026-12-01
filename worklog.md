@@ -1456,3 +1456,30 @@ PostgreSQL الدائمة: **عادت ومُثبتة** (اتصال + كتابة 
 - tests/test_v17_buttons_spec.py موسّع (سلّم المرشحين، جذر القروب، callback بعد النُفاد، منبثق/خاص/قناة، اللوغ user_id/root).
 - تحديث القيم الذهبية في test_message_context / test_alert_bot_v10_8 / test_two_buttons_v16_4 / test_alert_regression / test_alert_template_v11_6 / test_alert_ui_v11 / test_contact_target_v11_2 / test_v11_7_1_regressions / test_v12_4_dedup_hardening.
 - **السويت الكاملة: 1350 اختبار — 1297 ناجح، 53 فاشل = نفس فاشلات dashboard القديمة المثبتة — صفر انحدار جديد.**
+
+---
+
+# v17.5 — موثوقية أزرار التنبيهات (مواصفة المالك: التنفيذ الكامل في مرور واحد)
+
+## قسم 1 — التحقق المسبق (قراءة الشيفرة الفعلية — الفرع feature/alert-delivery-v2 على dd9bd0b)
+
+| # | السؤال | الجواب من الشيفرة الفعلية | الأثر على التنفيذ |
+|---|---|---|---|
+| 1 | هل يُكتب صف alerts لتنبيه فشلت كل مساراته؟ | لا. الإدراج في `add_alert_immediate` (database.py:3863) وهو مستدعى من `_record_sent_alert` (monitors.py:3684) في 4 مواضع كلها **بعد** الإرسال بنجاح (monitors.py:3279/3321/3566/3582). فشل الإرسال = لا صف إطلاقاً. | حزمة د تضيف `insert_alert_planned` (PLANNED قبل الإرسال) + مسار إنهاء في `add_alert_immediate` يحفظ دلالات bump الواحد للمرسل حرفياً. |
+| 2 | هل alert_text المخزّن HTML أم نص عادي؟ | HTML-escaped يُرسل بـ parse_mode="html" (build_alert_html alert_bot.py:802 + escape_alert_body contact_target.py:128). منذ v17.4 = النص الأصلي المهرّب فقط. | إعادة إرسال البيانات القديمة (حزمة هـ) تستخدم parse_mode="html" افتراضياً وبطاقة نظيفة card_plain عند PARSE_ENTITIES. |
+| 3 | هل can_send_alert وعدّادات الإحصاء تعدّ صفوف alerts؟ | `can_send_alert` (database.py:3949) تقرأ **sender_stats فقط** — لا تتأثر بنقل الإدراج. لكن `get_stats.alerts_last_hour` (database.py) تعدّ `FROM alerts WHERE timestamp > cutoff` → نقل الإدراج قبل الإرسال يضخّمها. | عند ALERT_RECEIPTS_ENABLED=true: استُثني PLANNED/SENDING/RETRY_WAIT/HELD_NO_BOT/FAILED_FINAL من alerts_last_hour (DELIVERED_FULL/PARTIAL + الصفوف القديمة NULL تبقى محسوبة). عدّادات dashboard التفصيلية تبقى كما هي عمداً (رؤية الفاشل في اللوحة مطلب مقبول). |
+| 4 | نوع قاعدة الإنتاج ونسخة Telethon وInputKeyboardButtonUserProfile؟ | الإنتاج = **Supabase PostgreSQL** (DATABASE_URL precedence — config.py:786، render.yaml:105). الاختبارات = sqlite. Telethon **1.45.0 مثبّتة** (requirements.txt:13). | كل هجرة ودالة DB مزدوجة المحرك (نمط `_migrate_alert_context`). زر InputKeyboardButtonUserProfile **حُذف من النطاق** بند ر1.د (access_hash خاص بالجلسة) — لا يُنفذ ولا يُعرَّف علمه. |
+| 5 | هل TARGET_GROUP_ID منتدى (topics)؟ | لا يمكن التحقق دون عملية حية (ممنوعة بلا موافقة). grep message_thread_id في *.py = **0 مطابقة** — مسار الإرسال يهبط على General منشوراً كان أو لا. | أُضيف `ALERT_TARGET_TOPIC_ID` (افتراضي 0 = السلوك الحالي حرفياً) — إن ضبطه المالك >1 أُضيف message_thread_id لحِمْل Bot API. موثق لا مُفعّل. |
+| 6 | هل استجابة sendMessage تحمل reply_markup؟ | نعم — Message.reply_markup حقل اختياري معروف في Bot API، والدليل داخل المشروع: scripts/test_alert_live.py:100 يقرأ `result.get("reply_markup")`. | حزمة ج تقرأ `result.reply_markup.inline_keyboard` من كل استجابة ناجحة (delivered_keyboard الفعلي) وتحفظ bot_message_id. |
+
+**فروق وثّقها التحقق المسبق وحُسمت بقاعدة «اتبع الشيفرة العاملة»:**
+- اسم الهجرة: المواصفة قالت 0006 لكن `migrations/0006_panel_auth.sql` محجوز → الملف **0007_alert_delivery.sql**.
+- `build_telegram_links` معرّفة في monitors.py:442 (غلاف على message_context) لا في nav_resolver.
+- `_nav_valid_username` = alias لـ `nav_resolver.is_valid_username` (regex ^[A-Za-z][A-Za-z0-9_]{4,31}$).
+- `sender_resolver.export_temporary_link` **حُذفت في v14.7.0** (77/77 فشل) — سلّم contact_target الحالي: username > openmessage > user_id (بدون temporary_link/phone في الاختيار).
+- `build_group_link(invite_link=)` (alert_bot.py:340) فعالة وتستهلكها message_context.build_group_root_url أولويةً أولى — لكنها غير مستدعاة من build_alert_html (alert_bot.py:957) → أ3 يمرّرها.
+- `-sender_needs_enrichment` عَلَم dict وليس دالة (monitors.py:1795) — الإثراء في pipeline (2185) قبل التحليل، والمطلوب ر1.أ: سقف انتظار إضافي قصير في **مسار الإرسال** نفسه.
+- topics: `_event_to_dict` يلتقط topic_id بالفعل (monitors.py:1774، forum_topic → reply_to_top_id أو reply_to_msg_id) وmessage_context يضيف الموضوع للرابط (topic>1، General=1 بلا معامل) — أ4 يوثّق الصيغة باختبار.
+- `AlertBotClient.send_buttons` موجودة في alert_ui.py:429 وتعيد bool — حزمة ج تضيف إيصالاً متوافقاً مع truthiness.
+- conftest: DB اختبار ثابت tests/_test_bot.db مع start_writer stub — الاختبارات الجديدة تتبع النمط نفسه.
+- br7_schema_v1.sql/validate_br7_v1.sql: مخطط br7 الموازي **غير المستخدم** (قرار D-1 معلق) وقد طُبّق على prod مع checksum مسجّل — تعديله يكسر دفتر الهجرات؛ التغيّر الفعلي على public عبر database.py + 0007 (موثق هنا بدل التعديل).
