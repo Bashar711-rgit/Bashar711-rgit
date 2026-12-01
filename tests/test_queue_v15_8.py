@@ -102,7 +102,10 @@ class TestBatchAckDB:
                             timestamp=1.0, decision="accept", confidence=0.9,
                             reasons="", intent_verb="", academic_object="",
                             negation_detected=0, advert_score=0.0,
-                            contact_method="")
+                            contact_method="", sender_username="",
+                            sender_display="", sender_contact_url="",
+                            message_id=0, msg_link="", group_link="",
+                            chat_username="", topic_id=0, buttons_json="")
         )
         # الـack ضاع — الصف عالق in_flight → الاسترداد يعيده
         rec = await db.recover_stale_inflight(max_age_seconds=1)

@@ -189,6 +189,17 @@ class AlertRecord:
     negation_detected: int = 0
     advert_score: float = 0.0
     contact_method: str = ""
+    # v17.3 (طلب المالك): بيانات بناء الأزرار تُحفظ مع كل تنبيه — كل تنبيه
+    # يحمل كل بياناته (لا إعادة اشتقاق من نص معروض ولا من لقطات أخيرة).
+    sender_username: str = ""
+    sender_display: str = ""
+    sender_contact_url: str = ""
+    message_id: int = 0
+    msg_link: str = ""
+    group_link: str = ""
+    chat_username: str = ""
+    topic_id: int = 0
+    buttons_json: str = ""
 
 
 @dataclass(slots=True)
@@ -403,6 +414,7 @@ class EnhancedDatabase:
             await self._migrate_bigint_ids()
             await self._migrate_sender_intel()
             await self._migrate_sources_extra()
+            await self._migrate_alert_context()
             await self._migrate_sender_account_hashes()
             await self._migrate_sender_access()
             await self._migrate_intel_entities()
@@ -673,7 +685,16 @@ class EnhancedDatabase:
                 academic_object TEXT,
                 negation_detected INTEGER DEFAULT 0,
                 advert_score REAL DEFAULT 0.0,
-                contact_method TEXT DEFAULT ''
+                contact_method TEXT DEFAULT '',
+                sender_username TEXT DEFAULT '',
+                sender_display TEXT DEFAULT '',
+                sender_contact_url TEXT DEFAULT '',
+                message_id BIGINT DEFAULT 0,
+                msg_link TEXT DEFAULT '',
+                group_link TEXT DEFAULT '',
+                chat_username TEXT DEFAULT '',
+                topic_id BIGINT DEFAULT 0,
+                buttons_json TEXT DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS sender_stats (
                 sender_id INTEGER PRIMARY KEY,
@@ -1198,6 +1219,60 @@ class EnhancedDatabase:
         await self._commit()
         if added:
             logger.info(f"Database migration v9.3: sender_contacts enriched (+{added} columns)")
+
+    _ALERT_CONTEXT_COLUMNS = [
+        # v17.3 (طلب المالك): بيانات كل تنبيه تُحفظ كاملة — الأزرار تُبنى
+        # دائماً من بيانات محفوظة لا من إعادة اشتقاق. صالحة على المحركين.
+        ("sender_username", "TEXT"),
+        ("sender_display", "TEXT"),
+        ("sender_contact_url", "TEXT"),
+        ("message_id", "BIGINT"),
+        ("msg_link", "TEXT"),
+        ("group_link", "TEXT"),
+        ("chat_username", "TEXT"),
+        ("topic_id", "BIGINT"),
+        ("buttons_json", "TEXT"),
+    ]
+
+    async def _migrate_alert_context(self) -> None:
+        """v17.3 (طلب المالك): إثراء جدول alerts ببيانات بناء الأزرار
+        الكاملة لكل تنبيه — idempotent على المحركين (SQLite لا يدعم
+        ADD COLUMN IF NOT EXISTS)."""
+        table = "alerts"
+        existing: set = set()
+        if self.db_type == "postgresql":
+            rows = await self._fetchall(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = ?",
+                (table,),
+            )
+            existing = {r["column_name"] for r in rows}
+        else:
+            rows = await self._fetchall(f"PRAGMA table_info({table})", ())
+            existing = {r["name"] for r in rows}
+        added = 0
+        for name, decl in self._ALERT_CONTEXT_COLUMNS:
+            if name in existing:
+                continue
+            try:
+                if self.db_type == "postgresql":
+                    await self._execute(
+                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {decl}"
+                    )
+                else:
+                    await self._execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                added += 1
+            except Exception as e:
+                logger.warning(
+                    f"alerts migration: {table}.{name} skipped: "
+                    f"{type(e).__name__}: {str(e)[:120]}"
+                )
+        await self._commit()
+        if added:
+            logger.info(
+                f"Database migration v17.3: alerts full per-alert button data "
+                f"(+{added} columns)"
+            )
 
     _SOURCES_EXTRA_COLUMNS = [
         # v14.8.0 (P6.3): أعمدة sources الإضافية — تُطبق عبر آلية الترحيل
@@ -3771,6 +3846,17 @@ class EnhancedDatabase:
                 rec.negation_detected,
                 rec.advert_score,
                 (rec.contact_method or "")[:20],
+                # v17.3: بيانات بناء الأزرار الكاملة لكل تنبيه (نهاية الصف —
+                # مواضع data[2]/data[6] في _flush تبقى صحيحة).
+                (rec.sender_username or "")[:255],
+                (rec.sender_display or "")[:255],
+                (rec.sender_contact_url or "")[:500],
+                int(rec.message_id or 0),
+                (rec.msg_link or "")[:500],
+                (rec.group_link or "")[:500],
+                (rec.chat_username or "")[:255],
+                int(rec.topic_id or 0),
+                (rec.buttons_json or "")[:2000],
             ))
         return True
 
@@ -3784,6 +3870,16 @@ class EnhancedDatabase:
                 rec.confidence, (rec.reasons or "")[:500], rec.intent_verb,
                 rec.academic_object, rec.negation_detected, rec.advert_score,
                 (rec.contact_method or "")[:20],
+                # v17.3: بيانات بناء الأزرار الكاملة لكل تنبيه
+                (rec.sender_username or "")[:255],
+                (rec.sender_display or "")[:255],
+                (rec.sender_contact_url or "")[:500],
+                int(rec.message_id or 0),
+                (rec.msg_link or "")[:500],
+                (rec.group_link or "")[:500],
+                (rec.chat_username or "")[:255],
+                int(rec.topic_id or 0),
+                (rec.buttons_json or "")[:2000],
             )
             changed = 0
             if self.db_type == "sqlite":
@@ -3791,8 +3887,9 @@ class EnhancedDatabase:
                     "INSERT OR IGNORE INTO alerts "
                     "(message_hash, chat_id, sender_id, account_name, keyword, alert_text, timestamp, "
                     " decision, confidence, reasons, intent_verb, academic_object, negation_detected, advert_score, "
-                    " contact_method) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " contact_method, sender_username, sender_display, sender_contact_url, message_id, "
+                    " msg_link, group_link, chat_username, topic_id, buttons_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     params,
                 )
                 changed = cursor.rowcount or 0
@@ -3801,8 +3898,10 @@ class EnhancedDatabase:
                     "INSERT INTO alerts "
                     "(message_hash, chat_id, sender_id, account_name, keyword, alert_text, timestamp, "
                     " decision, confidence, reasons, intent_verb, academic_object, negation_detected, advert_score, "
-                    " contact_method) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) "
+                    " contact_method, sender_username, sender_display, sender_contact_url, message_id, "
+                    " msg_link, group_link, chat_username, topic_id, buttons_json) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, "
+                    "$16, $17, $18, $19, $20, $21, $22, $23, $24) "
                     "ON CONFLICT (message_hash) DO NOTHING",
                     *params,
                 )
@@ -4888,15 +4987,18 @@ class EnhancedDatabase:
                     values.append(
                         f"(${idx}, ${idx+1}, ${idx+2}, ${idx+3}, ${idx+4}, "
                         f"${idx+5}, ${idx+6}, ${idx+7}, ${idx+8}, ${idx+9}, "
-                        f"${idx+10}, ${idx+11}, ${idx+12}, ${idx+13}, ${idx+14})"
+                        f"${idx+10}, ${idx+11}, ${idx+12}, ${idx+13}, ${idx+14}, "
+                        f"${idx+15}, ${idx+16}, ${idx+17}, ${idx+18}, ${idx+19}, "
+                        f"${idx+20}, ${idx+21}, ${idx+22}, ${idx+23})"
                     )
                     params.extend(data)
-                    idx += 15
+                    idx += 24
                 sql = (
                     "INSERT INTO alerts "
                     "(message_hash, chat_id, sender_id, account_name, keyword, alert_text, timestamp, "
                     " decision, confidence, reasons, intent_verb, academic_object, negation_detected, advert_score, "
-                    " contact_method) "
+                    " contact_method, sender_username, sender_display, sender_contact_url, message_id, "
+                    " msg_link, group_link, chat_username, topic_id, buttons_json) "
                     f"VALUES {','.join(values)} ON CONFLICT (message_hash) DO NOTHING"
                 )
                 await self._pool.execute(sql, *params)
@@ -4925,8 +5027,9 @@ class EnhancedDatabase:
                     "INSERT OR IGNORE INTO alerts "
                     "(message_hash, chat_id, sender_id, account_name, keyword, alert_text, timestamp, "
                     " decision, confidence, reasons, intent_verb, academic_object, negation_detected, advert_score, "
-                    " contact_method) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " contact_method, sender_username, sender_display, sender_contact_url, message_id, "
+                    " msg_link, group_link, chat_username, topic_id, buttons_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 )
                 params_list = [tuple(data) for data in alerts_data]
                 await self._executemany(sql, params_list)

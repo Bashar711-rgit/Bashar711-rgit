@@ -261,17 +261,16 @@ class TestCardBothAnchorsLinked:
         assert "نص الرساله :" in built["text"]
 
     def test_plain_text_layout_v14_9_3(self):
-        # البنية الحرفية v14.9.3: 👤 ← المرسل : ID ← نص الرساله : ← النص ← رابط الرساله :
+        # البنية الحرفية v17.3: 👤 ← نص الرساله : ← النص ← رابط الرساله : —
+        # المعرفات في الخلفية حصراً (طلب المالك — لا سطر معرف في البطاقة)
         built = self._build()
         import re
         plain = re.sub(r"<[^>]+>", "", built["text"])
         lines = plain.split("\n")
         assert lines[0] == "👤 N+ — @l8i18l"  # v17.2
-        assert lines[1] == "المرسل : ID 555000111"
-        assert lines[2] == "المحادثة : -1001234567890"  # v17.2: معرف المحادثة
-        assert lines[3] == "نص الرساله :"
-        assert lines[4] == "ابي اذاكار اللي يجبي مقالي وشو it232"
-        assert lines[5] == "رابط الرساله : https://t.me/c/1234567890/42"
+        assert lines[1] == "نص الرساله :"
+        assert lines[2] == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert lines[3] == "رابط الرساله : https://t.me/c/1234567890/42"
 
     def test_no_username_keeps_plain_suffix(self):
         built = self._build(sender_username=None)

@@ -4,16 +4,18 @@
 deploys. These tests pin the EXACT expected text/buttons produced by
 the current code.
 
-⚠️ v14.9.3 (2026-11) — GOLDEN UPDATED BY OWNER DECISION «الصيغة المرجعية الموحدة»:
+⚠️ v17.3 (2026-12) — GOLDEN UPDATED BY OWNER DECISION «المعرفات في الخلفية»:
 نمط واجهة موحد لكل التنبيهات دون استثناء (parse_mode=HTML):
 
     سطر 1:  👤 {@username | الاسم}   — الاسم نفسه رابط
-    سطر 2:  المرسل : ID {sender_id}  — بلا معرف حقيقي → «المرسل : غير معروف»
-    سطر 3:  نص الرساله :
+    سطر 2:  نص الرساله :
     {النص الأصلي كاملاً}
     رابط الرساله : {رابط حقيقي فقط — بلا رابط يُحذف السطر كلياً}
 
-    [ @username | الاسم ] [ جروب ]   ← التخطيط المرجعي (v14.9.2/v14.9.3)
+    (v17.3: معرف المرسل ومعرف المجموعة لا يُعرَضان — يعملان في الخلفية:
+    بناء الأزرار، أعمدة قاعدة البيانات الكاملة لكل تنبيه، اللوغ، ردّ callback.)
+
+    [ عرض الرسالة ] [ مراسلة ]   ← التخطيط المعتمد (v17.2)
 
 SENDER:
   - username:  الاسم الظاهر = @username برابط https://t.me/{u}
@@ -55,15 +57,11 @@ from alert_bot import build_alert_html  # noqa: E402
 import pytest  # noqa: E402
 
 
-# ── GOLDEN OUTPUT (الصيغة المرجعية الموحدة v14.9.3 + أزرار [@username][جروب]) ──
-# ── GOLDEN OUTPUT (v17.2 — الميزة الإلزامية: الاسم+@username، سطر المحادثة،
-#    الأزرار [ عرض الرسالة ] [ مراسلة ]) ──
+# ── GOLDEN OUTPUT (v17.3 — المعرفات في الخلفية، الأزرار [ عرض الرسالة ] [ مراسلة ]) ──
 GOLDEN = {
     "S1_username_chat": {
         "alert": (
             '👤 <a href="https://t.me/ahmed_99">أحمد محمد — @ahmed_99</a>'
-            '\nالمرسل : ID 555000111'
-            '\nالمحادثة : -1001234567890'
             '\nنص الرساله :\n'
             'أبي مساعدة في واجب الاحصاء ضروري'
             '\nرابط الرساله : https://t.me/mygroup/123'
@@ -77,8 +75,6 @@ GOLDEN = {
     "S2_private_chat": {
         "alert": (
             '👤 <a href="tg://user?id=777000222">سارة</a>'
-            '\nالمرسل : ID 777000222'
-            '\nالمحادثة : -1001234567890'
             '\nنص الرساله :\n'
             'أبي مساعدة في واجب الاحصاء ضروري'
             '\nرابط الرساله : https://t.me/c/1234567890/456'
@@ -92,12 +88,10 @@ GOLDEN = {
     "S3_no_username_hash": {
         "alert": (
             '👤 <a href="tg://user?id=888000333">خالد</a>'
-            '\nالمرسل : ID 888000333'
             '\nنص الرساله :\n'
             'أبي مساعدة في واجب الاحصاء ضروري'
         ),
         # بلا روابط → تُحذف أزرار التنقل بصدق (لا روابط وهمية) — ولا سطر رابط
-        # ولا سطر المحادثة (chat_id غير متوفر في السياق)
         "bot_buttons": [
             {"text": "مراسلة", "url": "tg://user?id=888000333"},  # v17.2
         ],
@@ -105,8 +99,6 @@ GOLDEN = {
     "S4_unknown_title": {
         "alert": (
             '👤 <a href="https://t.me/user_x">مستخدم — @user_x</a>'
-            '\nالمرسل : ID 999000444'
-            '\nالمحادثة : -1009876543210'
             '\nنص الرساله :\n'
             'أبي مساعدة في واجب الاحصاء ضروري'
             '\nرابط الرساله : https://t.me/eng_group/789'
@@ -324,7 +316,7 @@ class TestAlertRegression:
         assert "editMessageText" in methods
         edit_payload = next(p for m, p in bot.methods if m == "editMessageText")
         # نفس النص لكن رابط الاسم صار رابط الرسالة المصدر (v14.9.3 — الاسم الظاهر لا يتغير)
-        assert edit_payload["text"].startswith('👤 <a href="https://t.me/c/1234567890/456">سارة</a>\nالمرسل : ID')
+        assert edit_payload["text"].startswith('👤 <a href="https://t.me/c/1234567890/456">سارة</a>\n')
         assert "نص الرساله :" in edit_payload["text"]
         assert "<blockquote>" not in edit_payload["text"]
         # نفس الأزرار بقيت على الرسالة المعدّلة — زر المرسل (اسم الظاهر) ثم زر جروب

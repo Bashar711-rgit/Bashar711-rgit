@@ -410,15 +410,15 @@ class TestEntryPoint:
 class TestFrozenBuilderIntegration:
     async def test_alert_from_enriched_chat_info(self, monitor):
         """التنبيه النهائي من بيانات مُحلّى — الصيغة المرجعية الموحدة v14.9.3:
-        «👤 {الاسم}» + «المرسل : ID» + «نص الرساله :» + سطر «رابط الرساله :»
-        — والأزرار من بوت التنبيهات فقط."""
+        «👤 {الاسم}» + «نص الرساله :» + سطر «رابط الرساله :» (v17.3 —
+        المعرفات في الخلفية حصراً) — والأزرار من بوت التنبيهات فقط."""
         sender = {"id": 777000111, "display": "أحمد", "username": "ahmed_99", "access_hash": None}
         chat = {"entity": None, "title": "مجموعة الطلاب", "id": -1001234567890,
                 "message_id": 789, "username": "mygroup",
                 "group_link": "https://t.me/mygroup", "msg_link": "https://t.me/mygroup/789"}
         alert, buttons = monitor._build_alert(sender, chat, "واجب", "نص التنبيه", {"msg_hash": "h1"})
         # v17.2: الاسم الظاهر + @username معاً والاسم رابط
-        assert alert.startswith('👤 <a href="https://t.me/ahmed_99">أحمد — @ahmed_99</a>\nالمرسل : ID 777000111\n')
+        assert alert.startswith('👤 <a href="https://t.me/ahmed_99">أحمد — @ahmed_99</a>\n')
         assert '\nنص الرساله :\nنص التنبيه' in alert
         assert '💬' not in alert and '<blockquote>' not in alert
         # سطر الرابط الشرعي (رابط رسالة حقيقي من المحلّل)

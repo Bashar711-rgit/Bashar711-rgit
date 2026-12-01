@@ -474,17 +474,17 @@ def build_alert_entity_pack(
     header_name: Optional[str] = None,
     chat_id: Any = None,
 ) -> Dict[str, Any]:
-    """يبني نص البطاقة (نظيف) + كيانات الاسم — الصيغة المرجعية الموحدة v14.9.3:
+    """يبني نص البطاقة (نظيف) + كيانات الاسم — الصيغة المرجعية v17.3:
 
         👤 {الاسم}
-        المرسل : ID {sender_id}
         نص الرساله :
         {النص الأصلي}
         رابط الرساله : {رابط حقيقي فقط — يُحذف السطر إن لم يوجد}
 
+    * v17.3 (طلب المالك): معرف المرسل ومعرف المجموعة لا يُعرَضا في نص
+      البطاقة — يعملان في الخلفية حصراً (الأزرار/قاعدة البيانات/اللوغ).
     * name_text: المرسل بلا username يظهر باسمه، ومع username يُعرض
       «@username» (نفس الصيغة المرجعية) — والرابط من target دائماً.
-    * بلا معرف حقيقي → «المرسل : غير معروف» — لا اختلاق معرفات.
     """
     display = str(display_name or "").strip()
     # v17.2 (الميزة الإلزامية): أسماء جهات الإرسال/الاستقبال (S_boot/B_Bot)
@@ -505,24 +505,11 @@ def build_alert_entity_pack(
     else:
         name_text = f"@{_u}" if (_u and _is_valid_username(_u)) else display
 
-    try:
-        uid = int(sender_id or 0)
-    except Exception:
-        uid = 0
-    id_value = f"ID {uid}" if uid > 0 else ID_UNKNOWN_TEXT
-
-    # v17.2: سطر معرف المجموعة/القناة المصدر — قيمة حقيقية فقط (بلا معرف
-    # → لا سطر — لا اختلاق معرفات).
-    try:
-        _cid = int(chat_id) if chat_id is not None else 0
-    except Exception:
-        _cid = 0
-    chat_id_line = f"\n{CHAT_ID_LABEL}{_cid}" if _cid != 0 else ""
+    # v17.3 (طلب المالك): المعرفات (sender_id/chat_id) لا تُعرض في نص
+    # البطاقة — تعمل في الخلفية حصراً (الأزرار/قاعدة البيانات/اللوغ).
 
     plain_text = (
         f"{CARD_NAME_PREFIX}{name_text}"
-        f"\n{SENDER_ID_LABEL}{id_value}"
-        f"{chat_id_line}"
         f"\n{MSG_TEXT_LABEL}\n{raw}"
     )
     link_clean = str(msg_link or "").strip()

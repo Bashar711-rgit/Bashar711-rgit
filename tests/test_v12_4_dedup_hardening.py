@@ -500,12 +500,12 @@ class TestUnifiedCardCompleteness:
                                 group_link="https://t.me/src_group")
 
     def test_card_has_bot_name_sender_and_label(self):
-        """البطاقة الكاملة — الصيغة المرجعية الموحدة v14.9.3:
-        👤 ← المرسل : ID ← نص الرساله : ← النص ← رابط الرساله :"""
+        """البطاقة الكاملة — الصيغة المرجعية v17.3:
+        👤 ← نص الرساله : ← النص ← رابط الرساله : (المعرفات بالخلفية)"""
         built = self._built()
         t = built["text"]
         assert t.startswith('👤 <a href="https://t.me/Lara507">هناء العنزي — @Lara507</a>\n')  # v17.2
-        assert "\nالمرسل : ID 6079171409\n" in t
+        assert "المرسل : " not in t
         assert "\nنص الرساله :\n" in t
         assert "\nرابط الرساله : https://t.me/src_group/531011" in t
         assert TEXT in t
@@ -523,7 +523,7 @@ class TestUnifiedCardCompleteness:
         لا بيانات مختلقة (v14.9.3)."""
         built = self._built(sender_username=None)
         t = built["text"]
-        assert t.startswith('👤 <a href="tg://user?id=6079171409">هناء العنزي</a>\nالمرسل : ID')
+        assert t.startswith('👤 <a href="tg://user?id=6079171409">هناء العنزي</a>\n')
         assert "— @" not in t  # لا @username مُختلق
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
