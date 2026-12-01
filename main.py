@@ -1773,6 +1773,132 @@ class EnhancedTelegramBot:
                 logger.debug(f"periodic queue purge skipped (fail-safe): {type(e).__name__}: {e}")
             await asyncio.sleep(interval)
 
+    async def _alert_outbox_loop(self) -> None:
+        """══ v17.5 (مواصفة §5.8 — الحزمة ج): عامل الـoutbox ═══
+
+        يعمل حصراً خلف ALERT_DELIVERY_V2=on. يسحب صفوف PLANNED/RETRY_WAIT/
+        HELD_NO_BOT بqفل ذرّي (claim_alerts_for_delivery — rowcount==1
+        حصراً) ويسلّمها عبر deliver_alert:
+
+        * HELD_NO_BOT: فحص عضوية البوت أولاً — عاد البوت → تسليم بأزرار
+          كاملة؛ انتهى الإمهال وما زال غائباً → FAILED_FINAL بسبب مقروء
+          آلياً (قابل للإصلاح من اللوحة — لا تنبيه مفقوداً).
+        * PLANNED: عالق بعد انهيار بين الإدراج والتسجيل — إعادة تسليم
+          عبر deliver_alert بعد عمر الأمان ALERT_OUTBOX_PLANNED_GRACE_S
+          (حماية من الازدواج: قد تكون الرسالة وصلت فعلاً — dedup على
+          message_hash يمنع التسجيل المزدوج).
+        فشل-آمن: أي خلل → محاولة لاحقة.
+        """
+        try:
+            interval = max(5, int(getattr(CFG, "ALERT_OUTBOX_POLL_SECONDS", 10) or 10))
+        except Exception:
+            interval = 10
+        grace = max(30, int(getattr(CFG, "ALERT_OUTBOX_PLANNED_GRACE_S", 120) or 120))
+        batch = max(1, int(getattr(CFG, "ALERT_OUTBOX_BATCH_LIMIT", 10) or 10))
+        await asyncio.sleep(min(interval, 15))
+        while self.is_running:
+            try:
+                alert_bot = getattr(self, "alert_bot", None)
+                rows = await self.db.claim_alerts_for_delivery(
+                    limit=batch, lease_seconds=max(60, interval * 6))
+                from alert_delivery import (
+                    deliver_alert as _da,
+                    finalize_receipt as _fr,
+                    STATE_HELD_NO_BOT as _ST_HELD,
+                    STATE_PLANNED as _ST_PLANNED,
+                )
+                for row in rows:
+                    try:
+                        msg_hash = str(row.get("message_hash") or "")
+                        if not msg_hash:
+                            continue
+                        state = str(row.get("delivery_state") or "")
+                        bot_ok = bool(alert_bot and getattr(alert_bot, "enabled", False)
+                                      and getattr(alert_bot, "membership_ok", None) is not False)
+                        if state == _ST_HELD and not bot_ok:
+                            # البوت ما زال غائباً — إن انتهى الإمهال → فشل نهائي صادق
+                            held_at = float(row.get("timestamp") or 0)
+                            hold_s = max(30, int(getattr(CFG, "ALERT_BOT_HOLD_SECONDS", 180) or 180))
+                            if time.time() - held_at > hold_s:
+                                await self.db.finalize_alert_delivery(
+                                    msg_hash, delivery_state="FAILED_FINAL",
+                                    final_transport="none",
+                                    last_error_class="HOLD_EXPIRED_NO_BOT")
+                                logger.warning(
+                                    f"[DELIVERY] hash={msg_hash} state=FAILED_FINAL "
+                                    f"err=HOLD_EXPIRED_NO_BOT (resendable from dashboard)")
+                            continue
+                        spec_raw = await self.db.get_alert_spec(msg_hash)
+                        if not spec_raw:
+                            from alert_plan import AlertSpec as _AS
+                            spec_raw = _AS.from_json(None)
+                        if spec_raw is None:
+                            from alert_plan import AlertSpec as _AS
+                            spec_raw = _AS(message_hash=msg_hash)
+                        if state == _ST_PLANNED and time.time() - float(row.get("timestamp") or 0) < grace:
+                            # ضمن عمر الأمان — المسار المتزامن قد يكون ما زال حياً
+                            await self.db.finalize_alert_delivery(
+                                msg_hash, delivery_state="PLANNED",
+                                final_transport=None,
+                                last_error_class=row.get("last_error_class") or None)
+                            continue
+                        receipt = await _da(
+                            spec_raw,
+                            alert_bot=alert_bot,
+                            data=dict(row),
+                            analysis=None,
+                            send_kwargs=dict(
+                                msg_link=row.get("msg_link") or None,
+                                group_link=row.get("group_link") or None,
+                                chat_username=row.get("chat_username") or None,
+                                sender_username=row.get("sender_username") or None,
+                            ),
+                            db=self.db,
+                            account_name="outbox",
+                        )
+                        if receipt.ok:
+                            await self.db.finalize_alert_delivery(
+                                msg_hash,
+                                delivery_state="DELIVERED_FULL",
+                                final_transport=receipt.transport,
+                                bot_message_id=receipt.bot_message_id,
+                                buttons_delivered=receipt.buttons_delivered,
+                            )
+                        elif receipt.state != _ST_HELD:
+                            await _fr(receipt, db=self.db, message_hash=msg_hash)
+                    except Exception as row_err:
+                        logger.debug(f"outbox row skipped: {type(row_err).__name__}: {str(row_err)[:120]}")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"alert outbox loop error (fail-safe): {type(e).__name__}: {e}")
+            await asyncio.sleep(interval)
+
+    async def _membership_canary_loop(self) -> None:
+        """══ v17.5 (مواصفة §8 — كاناري العضوية) ═══
+
+        كل 60 ثانية: getChatMember للبوت (الحالة وصلاحية النشر) — بلا
+        رسائل اختبار. خلف ALERT_MEMBERSHIP_CANARY (افتراضي true).
+        النتيجة تحدث membership_ok في AlertBot (نفس حالة الفحص الاستباقي).
+        """
+        interval = max(30, int(os.getenv("ALERT_MEMBERSHIP_CANARY_INTERVAL_S", "60") or 60))
+        await asyncio.sleep(min(interval, 20))
+        while self.is_running:
+            try:
+                alert_bot = getattr(self, "alert_bot", None)
+                if alert_bot is not None and getattr(alert_bot, "enabled", False):
+                    ok = await alert_bot.check_membership()
+                    from unified_alerts.stats import get_unified_stats as _gus
+                    _gus().inc("membership_canary_ok" if ok else "membership_canary_lost")
+                    if not ok:
+                        logger.warning(
+                            "[ALERT] membership canary: bot NOT member — heal triggered")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"membership canary error (fail-safe): {type(e).__name__}: {e}")
+            await asyncio.sleep(interval)
+
     async def _dedup_cleanup_loop(self) -> None:
         """v9.12 (audit H-08): dedicated short-cadence loop for the
         alert_dedup table. Runs every DEDUP_CLEANUP_INTERVAL_SECONDS
@@ -2845,6 +2971,14 @@ class EnhancedTelegramBot:
         # v10.4: warm the group-entity caches right after boot so the first
         # alerts skip the cold get_entity round-trip (bounded, fire-safe).
         self._track_task(self._warmup_chat_caches(), "chat_cache_warmup")
+        # ══ v17.5 (حزمة ج §5.8 + كاناري §8): عامل الـoutbox خلف
+        # ALERT_DELIVERY_V2=on حصراً — shadow/off يتركان المسار القديم
+        # بلا أي عامل جديد. كاناري العضوية كل 60 ث خلف علمه.
+        if str(getattr(CFG, "ALERT_DELIVERY_V2", "off") or "off").strip().lower() == "on":
+            self._outbox_task = self._track_task(self._alert_outbox_loop(), "alert_outbox")
+        if getattr(CFG, "ALERT_MEMBERSHIP_CANARY", False) and getattr(self, "alert_bot", None) is not None:
+            self._canary_task = self._track_task(
+                self._membership_canary_loop(), "membership_canary")
 
         # v14.2.1 + v14.6.1: من هذه اللحظة /health يتحول من "starting" إلى
         # liveness 200 (عبر اللقطة المشتركة للخيط المستقل) — حالة DB تظهر
