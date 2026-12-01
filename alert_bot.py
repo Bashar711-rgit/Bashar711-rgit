@@ -218,7 +218,9 @@ from contact_target import (  # noqa: E402
     build_alert_entity_pack,
     build_username_suffix,
     build_username_suffix_linked,
+    escape_alert_body,
     metric_inc as _contact_metric,
+    resolve_alert_body_text,
     resolve_contact_target as _resolve_contact_target,
     utf16_len,
 )
@@ -902,19 +904,19 @@ def build_alert_html(
         header_name = display
 
     # ── سطرا البطاقة (v14.9.3 — الصيغة المرجعية حرفياً) ──
-    #     👤 {الاسم الظاهر}          ← الاسم نفسه رابط (username ← tg://user)
-    #     المرسل : ID {sender_id}   ← المعرف الحقيقي؛ بلا معرف → «غير معروف»
-    #     نص الرساله :
-    #     {النص الأصلي كاملاً}
-    #     رابط الرساله : {رابط حقيقي فقط — بلا رابط يُحذف السطر كلياً}
+    # ══ v17.4 (طلب المالك — القالب الأدنى الإلزامي): نص التنبيه = النص
+    # الأصلي كما ورد حرفياً فقط + الزران. حُذفت نهائياً من نص التنبيه
+    # الظاهر: ترويسة اسم المرسل (👤 ...)، «نص الرساله :»، «رابط الرساله :»
+    # والرابط كنص ظاهر، معرف المرسل، أسماء قنوات التنبيهات (S_boot/B_Bot)،
+    # «🏷 قاعدة:» — وأي ترويسة أو تسمية أخرى.
+    # البيانات كلها تبقى عاملة في الخلفية: contact_method والأزرار أدناه
+    # تُبنى من button_kwargs، وقاعدة البيانات (v17.3) تحفظ كل بيانات كل
+    # تنبيه، والروابط تبقى في الزرين «مراسلة»/«عرض الرسالة» حصراً.
     if target.username_url:
-        sender_html = f'<a href="{target.username_url}">{InputSanitizer.escape_html(header_name)}</a>'
         contact_method = "username"
     elif target.user_id_url:
-        sender_html = f'<a href="{target.user_id_url}">{InputSanitizer.escape_html(header_name)}</a>'
         contact_method = "mention_button"
     else:
-        sender_html = InputSanitizer.escape_html(header_name)
         contact_method = "text_only"
     # ══ v17.3 (طلب المالك): معرف المرسل ومعرف المجموعة لا يُعرَضا في نص
     # التنبيه — يبقيان عاملين في الخلفية حصراً (بناء الأزرار، أعمدة قاعدة
@@ -922,12 +924,8 @@ def build_alert_html(
     # «المرسل : ID» ولا سطر «المحادثة :» في البطاقة المعروضة إطلاقاً —
     # sender_id يُمرر للخلفية عبر button_kwargs وchat_id عبر بناء روابط
     # القروب أدناه.
-
-    # ── سطر «🏷 قاعدة» (ميزة محرك القواعد) — عند وجوده فقط ──
-    rule_tag = (analysis or {}).get("rule_tag") if isinstance(analysis, dict) else None
-    rule_part = ""
-    if rule_tag:
-        rule_part = f"\n\n🏷 قاعدة: {InputSanitizer.escape_html(str(rule_tag))}"
+    # v17.4: سطر «🏷 قاعدة:» حُذف من نص التنبيه أيضاً (أي تسمية ممنوعة) —
+    # rule_tag يبقى في الخلفية (entity pack/اللوق) من analysis مباشرة.
 
     # ── روابط الرسالة/القروب الحقيقية (المصدر الوحيد v17.0.0) ──
     # الخطوة 3 (المواصفة): الرابط في الزر = الرابط في سطر «رابط الرساله»
@@ -964,18 +962,15 @@ def build_alert_html(
         if _gl_param and _gl_param != "#" and is_safe_button_url(_gl_param):
             glink = _gl_param
 
-    # ── قسم نص الرسالة — النص الأصلي كما ورد (الأسطر واللغة والرموز
+    # ── جسم التنبيه — النص الأصلي كما ورد حرفياً (الأسطر واللغة والرموز
     # والروابط)، مهرباً HTML فقط كي لا تُفسد وسوم المستخدم الشكل. الحاجز
     # الوحيد: حد تيليجرام 4096 للرسالة كلها (قص مع "…" وتحذير لوج).
-    header = f"{CARD_NAME_PREFIX}{sender_html}"
-    msg_label = f"\n{MSG_TEXT_LABEL}\n"
-    link_line = f"\n{MSG_LINK_LABEL}{InputSanitizer.escape_html(link)}" if link else ""
+    # v17.4: بلا نص (وسائط/فارغ) → وصف واضح صادق — لا تنبيه فارغ ولا تعطيل.
+    raw_body = resolve_alert_body_text(data.get("text"), data.get("media_type"))
 
-    overhead = (
-        len(header) + len(msg_label) + len(rule_part) + len(link_line) + 16
-    )
+    overhead = 16  # v17.4: لا ترويسة ولا تسميات — احتياط الطول فقط
     budget = max(TELEGRAM_MAX_TEXT_LEN - overhead, 256)
-    safe_text = InputSanitizer.escape_html(str(data.get("text") or ""))
+    safe_text = escape_alert_body(raw_body)
     if len(safe_text) > budget:
         cut = safe_text[: budget - 1].rstrip()
         cut = _PARTIAL_ENTITY_RE.sub("", cut)
@@ -984,7 +979,7 @@ def build_alert_html(
             f"⚠️ alert text truncated to Telegram 4096 limit "
             f"(escaped_len={len(safe_text)} budget={budget})"
         )
-    text = f"{header}{msg_label}{safe_text}{link_line}{rule_part}"
+    text = safe_text
 
     # ── v17.1: مرشّحو زر «مراسلة» من المصدر الوحيد (الخطوة 2) ──
     # usernames الكاملة (الأساسي أولاً) — لا username وحده؛ ثم tg://user?id
@@ -1544,24 +1539,27 @@ class AlertBot:
                     sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
                     msg_link=built.get("msg_link"),
                     chat_id=(data or {}).get("chat_id"),
+                    media_type=(data or {}).get("media_type"),
                 )
-                # حزمة الإصلاح الذاتي — إن أُسقط كيان tg://user من الخادم
-                # (البوت لا يعرف المرسل) يُعدَّل التنبيه برابط الرسالة المصدر
-                # (نفس آلية v11.3 في مسار T5 الاحتياطي).
+                # v17.4: بلا مرساة اسم في القالب الأدنى → لا كيان يُسقطه
+                # الخادم ولا حزمة heal — الإرسال نصاً نظيفاً والأزرار كما هي.
+                # (تُبنى heal_pack فقط عند وجود كيانات فعلاً — توافق مستقبلي.)
                 _heal_pack = None
-                _heal_url = str(built.get("msg_link") or "").strip()
-                if _heal_url and _heal_url != "#":
-                    _hpack = build_alert_entity_pack(
-                        built.get("header_name") or built.get("display") or "",
-                        str(data.get("text") or ""),
-                        _tgt,
-                        rule_tag=_rule,
-                        name_url_override=_heal_url,
-                        sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
-                        msg_link=built.get("msg_link"),
-                        chat_id=(data or {}).get("chat_id"),
-                    )
-                    _heal_pack = (_hpack["plain_text"], _hpack.get("formatting_entities"))
+                if _pack.get("formatting_entities"):
+                    _heal_url = str(built.get("msg_link") or "").strip()
+                    if _heal_url and _heal_url != "#":
+                        _hpack = build_alert_entity_pack(
+                            built.get("header_name") or built.get("display") or "",
+                            str(data.get("text") or ""),
+                            _tgt,
+                            rule_tag=_rule,
+                            name_url_override=_heal_url,
+                            sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
+                            msg_link=built.get("msg_link"),
+                            chat_id=(data or {}).get("chat_id"),
+                            media_type=(data or {}).get("media_type"),
+                        )
+                        _heal_pack = (_hpack["plain_text"], _hpack.get("formatting_entities"))
                 if await self._client.send_buttons(
                     _pack["plain_text"], built.get("buttons") or [],
                     formatting_entities=_pack.get("formatting_entities"),
@@ -1647,51 +1645,12 @@ class AlertBot:
                         data["_alert_message_id"] = self.last_alert_message_id
                     except Exception:
                         pass
-                # ══ v11.3: فحص قابلية نقر الاسم بعد الوصول + إصلاح ذاتي ══
-                # الاستجابة نفسها تحمل الكيانات الناجية — غياب text_link
-                # عند موضع الاسم = الاسم وصل نصاً عادياً (الشكوى الأصلية)
-                # → editMessageText فوري: رابط الاسم يصبح رابط الرسالة
-                # المصدر (يفتح دائماً لكل من يرى التنبيه، ومنها يُفتح
-                # ملف المرسل باللمس على صورته) — بنفس النص والأزرار.
-                _result = body.get("result") or {}
-                if _name_entity_missing(_result.get("entities")):
-                    # صراحة: الاسم لم يصل قابلاً للنقر — لا ادعاء نجاح
-                    method = "text_only"
-                    _heal_url = str(built.get("msg_link") or "").strip()
-                    _healed = False
-                    if _heal_url and _heal_url != "#":
-                        try:
-                            _sid = int((built.get("button_kwargs") or {}).get("sender_id") or 0)
-                        except Exception:
-                            _sid = 0
-                        _hardened = harden_sender_anchor(built["text"], _sid, _heal_url)
-                        _mid = _result.get("message_id")
-                        if _hardened != built["text"] and _mid:
-                            _edit: Dict[str, Any] = {
-                                "chat_id": self.chat_id,
-                                "message_id": _mid,
-                                "text": _hardened,
-                                "parse_mode": "HTML",
-                                "link_preview_options": {"is_disabled": True},
-                            }
-                            if payload.get("reply_markup"):
-                                _edit["reply_markup"] = payload["reply_markup"]
-                            try:
-                                _est, _ebody = await self._post("editMessageText", _edit)
-                                _ok_edit = bool(_est == 200 and _ebody.get("ok"))
-                            except Exception as _ee:
-                                logger.debug(f"AlertBot name-heal edit error: {type(_ee).__name__}")
-                                _ok_edit = False
-                            if _ok_edit:
-                                built["text"] = _hardened
-                                _healed = True
-                    logger.warning(
-                        "[SENDER] clickable_name=FAILED (Bot API dropped the "
-                        "name entity) | healed="
-                        + ("source_message_link" if _healed else "none")
-                    )
-                else:
-                    method = "text_only" if (sender_dropped or buttons_dropped) else base_method
+                # ══ v17.4 (القالب الأدنى): فحص قابلية نقر الاسم بعد الوصول
+                # أُلغي — القالب بلا ترويسة اسم ولا مرساة رابط في النص
+                # (_name_entity_missing كان سيحكم زائفاً على كل تنبيه).
+                # النقر كله في الزرين «مراسلة»/«عرض الرسالة» المرفقين،
+                # ولا editMessageText إطلاقاً — لا إعادة كتابة لنص نظيف.
+                method = "text_only" if (sender_dropped or buttons_dropped) else base_method
                 # v11.2 (spec #23): نتيجة زر المراسلة الفعلية — مرة واحدة لكل تنبيه
                 _contact_metric(
                     "contact_button_success" if method in ("username", "mention_button")
@@ -1860,9 +1819,8 @@ class AlertBot:
                     # الطبقة الاحتياطية أيضاً (spec #14).
                     _tgt = built.get("contact_target")
                     _rule = (analysis or {}).get("rule_tag") if isinstance(analysis, dict) else None
-                    # v14.9.3: البطاقة النظيفة بنفس الصيغة المرجعية — المعرف
-                    # ورابط الرسالة يمرران ليبنا سطرا «المرسل : ID» و
-                    # «رابط الرساله» في مسار MTProto الاحتياطي أيضاً.
+                    # v17.4: البطاقة الأدنى — النص الأصلي فقط، بلا ترويسة/
+                    # تسميات/روابط ظاهرة؛ المعرفات والروابط في الخلفية والأزرار.
                     _pack = build_alert_entity_pack(
                         built.get("header_name") or built.get("display") or "",
                         str(data.get("text") or ""),
@@ -1871,24 +1829,25 @@ class AlertBot:
                         sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
                         msg_link=built.get("msg_link"),
                         chat_id=(data or {}).get("chat_id"),
+                        media_type=(data or {}).get("media_type"),
                     )
-                    # v11.3: حزمة الإصلاح الذاتي — إن أُسقط كيان tg://user
-                    # من الخادم (البوت لا يعرف المرسل) يُعدَّل التنبيه
-                    # بكيان اسم رابطه رابط الرسالة المصدر (يفتح دائماً).
+                    # v17.4: بلا مرساة اسم → لا heal_pack (لا كيان يُسقط).
                     _heal_pack = None
-                    _heal_url = str(built.get("msg_link") or "").strip()
-                    if _heal_url and _heal_url != "#":
-                        _hpack = build_alert_entity_pack(
-                            built.get("header_name") or built.get("display") or "",
-                            str(data.get("text") or ""),
-                            _tgt,
-                            rule_tag=_rule,
-                            name_url_override=_heal_url,
-                            sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
-                            msg_link=built.get("msg_link"),
-                            chat_id=(data or {}).get("chat_id"),
-                        )
-                        _heal_pack = (_hpack["plain_text"], _hpack.get("formatting_entities"))
+                    if _pack.get("formatting_entities"):
+                        _heal_url = str(built.get("msg_link") or "").strip()
+                        if _heal_url and _heal_url != "#":
+                            _hpack = build_alert_entity_pack(
+                                built.get("header_name") or built.get("display") or "",
+                                str(data.get("text") or ""),
+                                _tgt,
+                                rule_tag=_rule,
+                                name_url_override=_heal_url,
+                                sender_id=((built.get("button_kwargs") or {}).get("sender_id") or 0),
+                                msg_link=built.get("msg_link"),
+                                chat_id=(data or {}).get("chat_id"),
+                                media_type=(data or {}).get("media_type"),
+                            )
+                            _heal_pack = (_hpack["plain_text"], _hpack.get("formatting_entities"))
                     if await self._client.send_buttons(
                         _pack["plain_text"], built.get("buttons") or [],
                         formatting_entities=_pack.get("formatting_entities"),

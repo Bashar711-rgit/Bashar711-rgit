@@ -297,16 +297,19 @@ class TestBuildAlertButtonsV17:
         assert kb == [[{"text": "مراسلة", "url": f"tg://user?id={SID}"}]]
 
     def test_button_link_equals_text_link(self):
-        """الخطوة 4: الرابط في زر «جروب» = الرابط في سطر «رابط الرساله» بالنص."""
+        """الخطوة 4 (v17.4): رابط زر «عرض الرسالة» في الخلفية (msg_link)
+        والزر هو الوجهة — لا سطر رابط ظاهر في النص."""
         built = build_alert_html(_data(chat_username="mygroup", topic_id=7))
         group_btn = next(b for b in _row(built) if b["text"] == "عرض الرسالة")
-        assert f"\nرابط الرساله : {group_btn['url']}" in built["text"]
+        assert group_btn["url"] == "https://t.me/mygroup/7/4242"
+        assert built["msg_link"] == group_btn["url"]  # الرابط في الخلفية = الزر
+        assert "رابط الرساله :" not in built["text"]  # ولا يظهر نصاً
 
     def test_name_anchor_and_button_share_tg_user_id(self):
-        """v17.1: مرساة الاسم mention tg://user?id كما هي — وزر «مراسلة»
-        مرشّح tg://user?id يصير في اللوحة (مسار MTProto-first يسلّمه)."""
+        """v17.4: بلا مرساة اسم في النص — زر «مراسلة» مرشّح tg://user?id
+        في اللوحة (مسار MTProto-first يسلّمه) من نفس بيانات المرسل."""
         built = build_alert_html(_data())
-        assert 'href="tg://user?id=6079171409"' in built["text"]
+        assert "<a " not in built["text"]
         # v17.2: تسمية «مراسلة» ثابتة — لا تعتمد على اسم المرسل الظاهر
         assert {"text": "مراسلة", "url": f"tg://user?id={SID}"} in _row(built)
 
@@ -459,10 +462,10 @@ class TestSafeSendLadderV17:
         # المحاولة الثانية: نفس وجهة الرسالة بمخطط tg:// البديل
         assert {"text": "عرض الرسالة", "url": "tg://resolve?domain=mygroup&post=9"} in kb1
         assert kb0 != kb1
-        # المحاولة الثالثة: بلا أزرار معطوبة — النص يبقى برابطه القابل للنقر
+        # المحاولة الثالثة: بلا أزرار معطوبة — v17.4: النص الأصلي حرفياً
         kb2 = _buttons_of(bot.calls[2]["payload"])
         assert kb2 == []
-        assert "رابط الرساله : https://t.me/mygroup/9" in bot.calls[2]["payload"]["text"]
+        assert bot.calls[2]["payload"]["text"] == "نص الرسالة"
 
     @pytest.mark.asyncio
     async def test_url_invalid_fallback_success_on_first_retry(self):

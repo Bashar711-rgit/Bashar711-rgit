@@ -486,9 +486,9 @@ class TestAlertShapeViaContext:
 
     @pytest.mark.asyncio
     async def test_template_frozen_shape(self):
-        """القالب المرجعي — «الصيغة المرجعية v17.3» (تحديث رسمي بقرار
-        المالك): «👤 {الاسم}» رابط + تسمية «نص الرساله :» + سطر الرابط
-        الشرعي — المعرفات في الخلفية حصراً (لا سطر معرف معروض)."""
+        """القالب المرجعي — «الصيغة الدنيا v17.4» (تحديث رسمي بقرار
+        المالك): النص الأصلي حرفياً — بلا ترويسة ولا تسمية ولا سطر رابط —
+        والمعرفات والروابط في الخلفية حصراً."""
         bot = _FakeAlertBot([(200, {"ok": True})])
         ok, _, _ = await bot.send(
             _data(sender_username=None, chat_username="sultanu1999"),
@@ -497,47 +497,50 @@ class TestAlertShapeViaContext:
         )
         assert ok is True
         txt = bot.calls[0]["payload"]["text"]
-        # v17.3: الاسم الظاهر رابط + تسمية «نص الرساله :» — بلا سطر معرف
-        assert txt.startswith('👤 <a href="tg://user?id=6079171409">نورة الشمري</a>\n')
+        # v17.4: النص الأصلي حرفياً — بلا أي إضافات
+        assert txt == "ابغى بحث تخرج شاب فصل اول"
+        assert "👤" not in txt and "نورة" not in txt
         assert "المرسل : " not in txt
-        assert "\nنص الرساله :\n" in txt
-        assert "\nرابط الرساله : https://t.me/sultanu1999/531011" in txt
-        # لا صيغة «مستخدم (id)» القديمة — المعرف في سطره المخصص فقط
-        import re as _re
-        visible = _re.sub(r"<[^>]+>", "", txt)
-        assert "مستخدم (" not in visible
+        assert "نص الرساله :" not in txt
+        assert "رابط الرساله :" not in txt
+        assert "https://t.me/sultanu1999/531011" not in txt
+        # لا صيغة «مستخدم (id)» القديمة
+        assert "مستخدم (" not in txt
 
     @pytest.mark.asyncio
     async def test_no_name_shows_unspecified_sender(self):
-        """بلا أي اسم: «مرسل غير محدد» في سطر الاسم — لا «مستخدم (id)»؛
-        المعرفات لا تُعرض في البطاقة إطلاقاً (v17.3 — خلفية حصراً)."""
+        """بلا أي اسم: النص الأصلي حرفياً — لا ترويسة أصلاً ولا قيم وهمية
+        (v17.4 — الهوية في الخلفية)."""
         built = ab.build_alert_html(_data(
             sender_id=SID, sender_first_name=None, sender_last_name=None,
             sender_username=None, chat_username="sultanu1999",
         ), msg_link="https://t.me/sultanu1999/531011")
         import re as _re
         visible = _re.sub(r"<[^>]+>", "", built["text"])
-        assert visible.split("\n")[0] == "👤 مرسل غير محدد"
+        assert visible == "ابغى بحث تخرج شاب فصل اول"
+        assert "👤" not in visible
+        assert "مرسل غير محدد" not in visible
         assert "مستخدم (" not in visible
         assert "المرسل : " not in visible
 
     @pytest.mark.asyncio
     async def test_arabic_emoji_utf16_offsets(self):
-        """أسماء عربية + رموز تعبيرية: فحص الكيان عند إزاحة UTF-16 الصحيحة
-        (الإيموجي وحدتان) — النجاح لا يُحكم فاشلاً."""
+        """أسماء عربية + رموز تعبيرية: فحص _name_entity_missing يبقى سليماً
+        بدائياً (v17.4: القالب بلا ترويسة — الفحص لم يعد مستدعى من الإرسال
+        لكن الدالة محفوظة للتوافق)."""
         from contact_target import utf16_len, SENDER_LABEL
         name = "نورة 🎉 الشمري"
         built = ab.build_alert_html(_data(
             sender_display=name, sender_username=None,
             chat_username="sultanu1999",
         ), msg_link="https://t.me/sultanu1999/531011")
-        # موضع الاسم بعد الترويسة بإزاحة UTF-16
+        # الفحص الدالة نفسها تبقى صحيحة (توافق — ليست مستدعاة من الإرسال)
         ents = [{"type": "text_mention", "offset": utf16_len(SENDER_LABEL),
                  "length": 4, "user": {"id": SID}}]
         assert ab._name_entity_missing(ents) is False
-        # إيموجي داخل الاسم لا يكسر فحص الموضع (v14.9.3: الاسم في السطر 0 بعد «👤 »)
-        header = built["text"].split("\n")[0]
-        assert "نورة" in header
+        # v17.4: النص الأصلي حرفياً — الاسم لا يُعرض في النص
+        assert built["text"] == "ابغى بحث تخرج شاب فصل اول"
+        assert "نورة" not in built["text"]
 
     @pytest.mark.asyncio
     async def test_context_failure_alert_still_sends(self):
@@ -569,4 +572,9 @@ class TestAlertShapeViaContext:
         )
         assert ok is True and method == "username"
         txt = bot.calls[0]["payload"]["text"]
-        assert "https://t.me/data_name" in txt  # قيمة data تتفوق
+        # v17.4: قيمة data تتفوق في الخلفية — الزر برابط data (النص أصلي حرفي)
+        assert "https://t.me/data_name" not in txt
+        assert txt == "النص الأصلي"
+        contact = next(b for b in bot.calls[0]["payload"]["reply_markup"]["inline_keyboard"][0]
+                       if b["text"] == "مراسلة")
+        assert contact["url"] == "https://t.me/data_name"

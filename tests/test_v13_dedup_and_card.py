@@ -39,9 +39,11 @@ from dedup import (  # noqa: E402
 from alert_bot import build_alert_buttons, build_alert_html  # noqa: E402
 from contact_target import (  # noqa: E402
     BOT_NAME_LINE,
+    MEDIA_ONLY_PLACEHOLDER,
     MSG_TEXT_LABEL,
     SENDER_LABEL,
     build_alert_entity_pack,
+    escape_alert_body,
     resolve_contact_target,
     utf16_len,
 )
@@ -372,43 +374,40 @@ class TestT10_OldEvents:
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestCardV13:
-    def test_1_card_name_first_line(self):
-        """السطر الأول للبطاقة — الصيغة المرجعية الموحدة v14.9.3:
-        «👤 {الاسم الظاهر}» (@username عند توفره) — B_Bot حُذف نهائياً
-        من نص البطاقات بقرار المالك (بقي توقيع echo-guard للتاريخية)."""
+    def test_1_minimal_template_no_header(self):
+        """v17.4 (القالب الأدنى): النص = النص الأصلي حرفياً — بلا ترويسة
+        ولا اسم ولا يوزرنيم ظاهر (الهوية في الخلفية/الأزرار)."""
         built = build_alert_html(_data())
-        visible = _visible(built["text"])
-        # v17.2: الاسم المعروض + Username معاً (الميزة الإلزامية)
-        assert visible.split("\n")[0] == "👤 ليان — @layan_l9"
+        assert built["text"] == escape_alert_body(ORIG)
+        assert "👤" not in built["text"] and "ليان" not in built["text"]
+        assert "@layan_l9" not in built["text"]
 
-    def test_2_sender_line_present(self):
-        """v17.3 (طلب المالك): سطر المعرف أُزيل من البطاقة — المعرف يعمل
-        في الخلفية حصراً (الأزرار/قاعدة البيانات/اللوغ)."""
+    def test_2_sender_id_background_only(self):
+        """v17.4: المعرف يعمل في الخلفية حصراً — ولا تسمية ظاهرة إطلاقاً."""
         built = build_alert_html(_data())
         visible = _visible(built["text"])
-        lines = visible.split("\n")
         assert "المرسل : " not in visible
-        assert lines[1] == "نص الرساله :"
+        assert "نص الرساله :" not in visible
+        assert visible == ORIG
 
-    def test_3_message_label_present(self):
+    def test_3_message_label_absent(self):
+        """v17.4: تسمية «نص الرساله :» حُذفت من القالب الظاهر (الثابت تاريخي)."""
         built = build_alert_html(_data())
-        assert "\nنص الرساله :\n" in _visible(built["text"])
-        # الصيغة المرجعية v14.9.3 حرفياً (هاء لا ة — مسافة قبل النقطتين)
+        assert "\nنص الرساله :\n" not in _visible(built["text"])
+        # الصيغة التاريخية حرفياً (ثابت محفوظ — echo guard)
         assert MSG_TEXT_LABEL == "نص الرساله :"
 
     def test_4_arabic_content_preserved(self):
         orig = "أَبِي حل الواجب — اللغة العربية 📚\nوالسطر الثاني"
         built = build_alert_html(_data(text=orig))
-        body = _visible(built["text"]).split("\nنص الرساله :\n", 1)[1]
-        assert body.startswith(orig)
+        assert built["text"] == escape_alert_body(orig)
 
     def test_5_long_text_truncated_within_limit(self):
         long_text = "ط" * 6000
         built = build_alert_html(_data(text=long_text))
         assert utf16_len(built["text"]) <= 4096
-        # القسم النصي (قبل سطر الرابط الشرعي) ينتهي بـ«…» عند التجاوز
-        body = built["text"].rsplit("\nرابط الرساله :", 1)[0]
-        assert body.rstrip().endswith("…")
+        # النص كله = التنبيه (v17.4 — بلا سطر رابط) ينتهي بـ«…» عند التجاوز
+        assert built["text"].rstrip().endswith("…")
 
     def test_6_buttons_present_in_one_row_v13_order(self):
         built = build_alert_html(_data())
@@ -450,28 +449,26 @@ class TestCardV13:
         assert all(b["text"] != "مراسلة" for b in row)
         assert "<a " not in built["text"]
 
-    def test_10_name_entity_offset_with_card_prefix(self):
-        """إزاحة كيان الاسم = utf16_len(SENDER_LABEL) بعد «👤 » (=3، v14.9.3) —
-        وكيان واحد فقط للاسم (لا كيان ثانٍ للاسم البديل)."""
+    def test_10_minimal_pack_no_entities(self):
+        """v17.4: حزمة الكيانات نص خام بلا كيانات — النقر من الأزرار."""
         target = resolve_contact_target(sender_id=SENDER_ID, username="layan_l9",
                                         first_name="ليان")
         pack = build_alert_entity_pack(
             display_name="ليان", message_text=ORIG, target=target)
-        ents = pack["formatting_entities"] or []
-        assert ents, "كيان الاسم مطلوب"
-        assert len(ents) == 1  # كيان واحد — بلا كيان ثانٍ للاسم البديل
-        first = ents[0]
-        assert int(getattr(first, "offset", -1)) == utf16_len(SENDER_LABEL)
-        assert int(getattr(first, "length", -1)) == utf16_len("@layan_l9")
-        assert getattr(first, "url", "") == "https://t.me/layan_l9"
-        # النص العادي يطابق قالب HTML مرئياً (الصيغة المرجعية v17.3)
-        assert pack["plain_text"].startswith("👤 @layan_l9\nنص الرساله :")
+        assert pack["formatting_entities"] is None
+        assert pack["clickable"] is False
+        assert pack["plain_text"] == escape_alert_body(ORIG)
 
-    def test_11_echo_guard_recognizes_v13_card(self):
+    def test_11_minimal_card_identity_and_echo_layers(self):
+        """v17.4: بطاقتنا الجديدة نص خام — لا توقيع نصي لها (حاجز الصدى
+        الأساسي هو هوية القناة الهدف/المرسل الذاتي). التوقيعات التاريخية
+        تبقى مكتشفة للتوافق (بطاقات القناة القديمة)."""
         built = build_alert_html(_data())
         visible = _visible(built["text"])
-        assert is_alert_card_echo(visible) is True
-        assert is_alert_card_echo(built["text"]) is True  # بنسخته HTML أيضاً
+        assert visible == ORIG  # بلا توقيع نصي — بطاقة v17.4 شفافة
+        # التوقيعات التاريخية تبقى معترفاً بها
+        assert is_alert_card_echo("👤 ليان\nنص الرساله :\nنص") is True
+        assert is_alert_card_echo("المرسل: ليان\n\nنص الرسالة:\nنص") is True
 
     def test_11b_echo_guard_ignores_user_messages(self):
         assert is_alert_card_echo("B_Bot شكرا لك") is False
@@ -495,22 +492,19 @@ class TestCardV13:
 
     def test_13_media_message_caption_handled(self):
         built = build_alert_html(_data(text="شرح الواجب في الصورة", media_type="photo"))
-        visible = _visible(built["text"])
-        body = visible.split("\nنص الرساله :\n", 1)[1]
-        assert body.startswith("شرح الواجب في الصورة")
-        # بطاقة الوسائط تحمل نفس العقد (v17.2)
-        assert visible.split("\n")[0] == "👤 ليان — @layan_l9"
+        # v17.4: نص التسمية (caption) يعرض كما ورد حرفياً
+        assert built["text"] == escape_alert_body("شرح الواجب في الصورة")
 
     def test_14_no_text_message_safe_card(self):
-        """رسالة بلا نص (وسائط فقط) — بطاقة صالحة بلا نص مُختلق."""
+        """رسالة بلا نص (وسائط فقط) — وصف واضح صادق بلا تنبيه فارغ (v17.4)."""
         built = build_alert_html(_data(text="", media_type="photo"))
         assert built["text"]
-        assert _visible(built["text"]).split("\n")[0] == "👤 ليان — @layan_l9"  # v17.2
+        assert _visible(built["text"]) == "📷 رسالة صورة بلا نص"
 
     def test_15_empty_media_label_not_fabricated(self):
-        """لا يُعرض نص بديل يوهم بأنه النص الأصلي — قسم نص الرسالة فارغ بصدق."""
+        """لا يُعرض نص بديل يوهم بأنه النص الأصلي — الوصف الواضح الصادق
+        (📎 رسالة وسائط بلا نص) هو الآلية المعتمدة v17.4."""
         built = build_alert_html(_data(text=""))
         visible = _visible(built["text"])
-        # بعد «نص الرساله :» يليه سطر الرابط الشرعي مباشرة — بلا نص مُختلق
-        body = visible.split("\nنص الرساله :\n", 1)[1]
-        assert body == f"\nرابط الرساله : https://t.me/c/{INNER}/{MSG_ID}"
+        assert visible == MEDIA_ONLY_PLACEHOLDER
+        assert "رابط الرساله :" not in visible

@@ -251,33 +251,32 @@ class TestCardBothAnchorsLinked:
         )
 
     def test_username_header_is_linked(self):
-        """v17.2 (الميزة الإلزامية): الاسم المعروض + Username معاً في ترويسة
-        واحدة قابلة للنقر — رابط واحد للاسم الظاهر."""
+        """v17.4 (القالب الأدنى): بلا ترويسة اسم في النص إطلاقاً — الهوية
+        في الخلفية (contact_method/Aزر «مراسلة») والنص أصلي حرفي."""
         built = self._build()
-        header = built["text"].split("\n")[0]  # السطر 0 هو سطر الاسم
-        # رابط واحد للاسم الظاهر (الاسم + @username)
-        assert header.count('<a href="https://t.me/l8i18l">') == 1
-        assert header == '👤 <a href="https://t.me/l8i18l">N+ — @l8i18l</a>'
-        assert "نص الرساله :" in built["text"]
+        assert built["text"] == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert "<a " not in built["text"]
+        assert built["contact_method"] == "username"
+        contact = next(b for b in built["buttons"][0] if b["text"] == "مراسلة")
+        assert contact["url"] == "https://t.me/l8i18l"
 
     def test_plain_text_layout_v14_9_3(self):
-        # البنية الحرفية v17.3: 👤 ← نص الرساله : ← النص ← رابط الرساله : —
-        # المعرفات في الخلفية حصراً (طلب المالك — لا سطر معرف في البطاقة)
+        # البنية الحرفية v17.4: النص الأصلي حرفياً — بلا أي سطور أخرى
         built = self._build()
         import re
         plain = re.sub(r"<[^>]+>", "", built["text"])
-        lines = plain.split("\n")
-        assert lines[0] == "👤 N+ — @l8i18l"  # v17.2
-        assert lines[1] == "نص الرساله :"
-        assert lines[2] == "ابي اذاكار اللي يجبي مقالي وشو it232"
-        assert lines[3] == "رابط الرساله : https://t.me/c/1234567890/42"
+        assert plain == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert "👤" not in plain
+        assert "نص الرساله :" not in plain
+        assert "رابط الرساله :" not in plain
 
     def test_no_username_keeps_plain_suffix(self):
         built = self._build(sender_username=None)
-        header = built["text"].split("\n")[0]  # v14.9.3: السطر 0 هو سطر الاسم
-        # بلا username: الاسم الظاهر «N+» برابط tg://user — لا ذيل @ — لا اختلاق
-        assert header == '👤 <a href="tg://user?id=555000111">N+</a>'
+        # v17.4: بلا username → النص الأصلي حرفياً + زر tg://user?id
+        assert built["text"] == "ابي اذاكار اللي يجبي مقالي وشو it232"
         assert "— @" not in built["text"]
+        contact = next(b for b in built["buttons"][0] if b["text"] == "مراسلة")
+        assert contact["url"] == f"tg://user?id=555000111"
 
     def test_linked_suffix_helper_rejects_bad_urls(self):
         from contact_target import build_username_suffix_linked
@@ -287,9 +286,9 @@ class TestCardBothAnchorsLinked:
         assert build_username_suffix_linked("", "https://t.me/x") == ""
 
     def test_mtpacto_entity_pack_single_name_entity(self):
-        """v14.9.3: كيان واحد للاسم الظاهر (@username) — الكيان الثاني القديم
-        (اللاحقة « — @username») أُزيل نهائياً من الحزمة."""
-        from contact_target import build_alert_entity_pack, resolve_contact_target, utf16_len, CARD_NAME_PREFIX
+        """v17.4: حزمة MTProto بلا كيانات إطلاقاً — النص الأدنى الحرفي
+        (النقر من الأزرار المرفقة لا من مرساة نصية)."""
+        from contact_target import build_alert_entity_pack, resolve_contact_target
         target = resolve_contact_target(
             sender_id=555000111, username="l8i18l", display="N+",
         )
@@ -298,15 +297,9 @@ class TestCardBothAnchorsLinked:
             "ابي اذاكار اللي يجبي مقالي وشو it232",
             target,
         )
-        ents = pack.get("formatting_entities") or []
-        text_urls = [e for e in ents if type(e).__name__ == "MessageEntityTextUrl"]
-        assert len(text_urls) == 1  # كيان واحد — بلا كيان ثانٍ للاسم البديل
-        ent = text_urls[0]
-        # كيان الاسم ملتصق بموضعه الصحيح في النص الخام (بعد «👤 » مباشرة)
-        assert ent.offset == utf16_len(CARD_NAME_PREFIX) == 3
-        assert ent.length == utf16_len("@l8i18l")
-        assert ent.url == "https://t.me/l8i18l"
-        assert pack["clickable"] is True
+        assert pack["formatting_entities"] is None
+        assert pack["plain_text"] == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert pack["clickable"] is False
 
 
 # ═══════════════════════════════════════════════════════════════════════

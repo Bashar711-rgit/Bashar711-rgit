@@ -2843,16 +2843,20 @@ class EnhancedAccountMonitor:
                     continue
                 raw = str(getattr(m, "message", "") or "")
                 _raw_stripped = raw.lstrip()
-                if not (
+                _signed = bool(
                     _is_current_card_header(_raw_stripped)
                     or _raw_stripped.startswith(_LEGACY_CARD_HEADER)
-                ):
-                    continue
+                )
                 dt = getattr(m, "date", None)
                 if dt is not None and (now - dt.timestamp()) > 300:
                     continue
+                # v17.4 (القالب الأدنى): بطاقتنا بلا ترويسة نصية — المطابقة
+                # بالمحتوى (out=True حصراً = رسائل البوت نفسه). بلا بادئة
+                # متوقعة: البطاقات الموقّعة تاريخياً تكفي وحدها (فشل-آمن).
                 if not expected_norm_prefix:
-                    return True
+                    if _signed:
+                        return True
+                    continue
                 visible = visible_card_text(raw)
                 if expected_norm_prefix in normalize_for_fingerprint(visible):
                     return True
