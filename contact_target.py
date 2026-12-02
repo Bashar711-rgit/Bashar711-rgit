@@ -208,6 +208,9 @@ _METRIC_KEYS = (
     "view_V1", "view_V2", "view_V3", "view_V4",
     # ══ v17.0.0: تصنيف اللوج الجديد (مواصفة الخطوة 4) ══
     "contact_username", "contact_openmessage", "contact_callback",
+    # ══ v17.6: المساران المتبقيان من عقد اللوج الموحد — بدون هما لا تُحسب
+    # مقاييس تغطية «مراسلة» عبر MTProto-first (T6) وغياب أي مسار ══
+    "contact_user_id", "contact_none",
     "group_link_public", "group_link_private", "group_link_topic",
     "group_link_fallback",
     "reply_fix_success", "reply_fix_failure", "reply_fix_skipped",
