@@ -1084,6 +1084,9 @@ def contact_candidates(
         _blocked = set()
 
     # ══ v17.6: سلّم المسارات من facts عند توفرها ══
+    # مشوّه الأنواع (ليس قائمة/مجموعة) → يُتجاهل ويُعاد السلوك القديم (فشل-آمن)
+    if route_order is not None and not isinstance(route_order, (list, tuple, set, frozenset)):
+        route_order = None
     if route_order is not None:
         out: List[str] = []
         try:

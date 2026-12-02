@@ -1129,6 +1129,8 @@ class AlertBot:
         self._v176_block_cache: Dict[Tuple[int, str], Tuple[float, bool]] = {}
         self.last_route_outcomes: Dict[str, Any] = {}
         self.last_link_context: Dict[str, Any] = {}
+        self.bot_id: Optional[int] = None
+        self.bot_username: Optional[str] = None
         self.last_error: Optional[str] = None
         # v11.5: مستوى السلّم الفعلي لآخر إرسال ناجح (يقرؤه monitors للتوثيق)
         self.last_tier: Optional[str] = None

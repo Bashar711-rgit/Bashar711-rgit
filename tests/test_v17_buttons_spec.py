@@ -193,9 +193,18 @@ class TestBuildGroupUrls:
         assert build_group_urls({}, -444333, {"message_id": 4242}) == (None, None)
 
     def test_msg_id_zero_invalid(self):
+        """v17.6 (تحديث المالك): بلا msg_id صالح مع وجود رابط للقروب
+        → جذر القروب بدل الحذف (group_link=root — التحديث المالك v17.1
+        مكتمل المصدر عبر build_group_urls نفسها)؛ الحذف فقط إن لم يوجد
+        أي رابط إطلاقاً (قروب قديم بلا -100 وبلا يوزرنيم)."""
+        # عام: يوزرنيم صالح + بلا msg_id → جذر عام
         assert build_group_urls({"chat_username": "mygroup"}, None,
-                                {"message_id": 0}) == (None, None)
-        assert build_group_urls({}, -100111222333, {"message_id": None}) == (None, None)
+                                {"message_id": 0}) == ("https://t.me/mygroup", None)
+        # خاص -100 بلا يوزرنيم وبلا msg_id → جذر خاص
+        assert build_group_urls({}, -100111222333, {"message_id": None}) == (
+            "https://t.me/c/111222333", None)
+        # قروب قديم (بلا -100 وبلا يوزرنيم) → لا رابط إطلاقاً
+        assert build_group_urls({}, -5551234, {"message_id": 0}) == (None, None)
 
     def test_invalid_username_falls_to_private(self):
         """يوزرنيم فاسد الشكل ≠ قروب عام — يسقط للمسار الخاص."""
