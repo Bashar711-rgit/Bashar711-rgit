@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import pytest
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -451,7 +452,7 @@ class TestAlertShapeViaContext:
         assert ok is True
         kb = _buttons_of(bot.calls[0]["payload"])
         assert [b["text"] for b in kb] == ["عرض الرسالة", "مراسلة"]  # v17.2
-        assert [b for b in kb if b["text"] == "مراسلة"][0]["callback_data"] == f"contactinfo_{SID}"
+        assert [b for b in kb if _strip_rtl(b["text"]) == "مراسلة"][0]["callback_data"] == f"contactinfo_{SID}"
         assert method == "text_only"
 
     @pytest.mark.asyncio
@@ -498,7 +499,7 @@ class TestAlertShapeViaContext:
         assert ok is True
         txt = bot.calls[0]["payload"]["text"]
         # v17.4: النص الأصلي حرفياً — بلا أي إضافات
-        assert txt == "ابغى بحث تخرج شاب فصل اول"
+        assert _strip_rtl(txt) == "ابغى بحث تخرج شاب فصل اول"
         assert "👤" not in txt and "نورة" not in txt
         assert "المرسل : " not in txt
         assert "نص الرساله :" not in txt
@@ -517,7 +518,7 @@ class TestAlertShapeViaContext:
         ), msg_link="https://t.me/sultanu1999/531011")
         import re as _re
         visible = _re.sub(r"<[^>]+>", "", built["text"])
-        assert visible == "ابغى بحث تخرج شاب فصل اول"
+        assert _strip_rtl(visible) == "ابغى بحث تخرج شاب فصل اول"
         assert "👤" not in visible
         assert "مرسل غير محدد" not in visible
         assert "مستخدم (" not in visible
@@ -539,7 +540,7 @@ class TestAlertShapeViaContext:
                  "length": 4, "user": {"id": SID}}]
         assert ab._name_entity_missing(ents) is False
         # v17.4: النص الأصلي حرفياً — الاسم لا يُعرض في النص
-        assert built["text"] == "ابغى بحث تخرج شاب فصل اول"
+        assert _strip_rtl(built["text"]) == "ابغى بحث تخرج شاب فصل اول"
         assert "نورة" not in built["text"]
 
     @pytest.mark.asyncio
@@ -574,7 +575,7 @@ class TestAlertShapeViaContext:
         txt = bot.calls[0]["payload"]["text"]
         # v17.4: قيمة data تتفوق في الخلفية — الزر برابط data (النص أصلي حرفي)
         assert "https://t.me/data_name" not in txt
-        assert txt == "النص الأصلي"
+        assert _strip_rtl(txt) == "النص الأصلي"
         contact = next(b for b in bot.calls[0]["payload"]["reply_markup"]["inline_keyboard"][0]
-                       if b["text"] == "مراسلة")
+                       if _strip_rtl(b["text"]) == "مراسلة")
         assert contact["url"] == "https://t.me/data_name"

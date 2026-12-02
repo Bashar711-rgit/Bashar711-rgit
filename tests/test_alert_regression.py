@@ -31,6 +31,7 @@ must be considered broken. Labels, order and URLs are all verified.
 import os
 import sys
 from pathlib import Path
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -112,7 +113,7 @@ class TestAlertRegression:
             "id": -1001234567890, "message_id": 123, "username": "mygroup",
         }
         alert, buttons = monitor._build_alert(sender, chat, "واجب", TEXT, {"msg_hash": "abc123"})
-        assert alert == GOLDEN["S1_username_chat"]["alert"]
+        assert _strip_rtl(alert) == GOLDEN["S1_username_chat"]["alert"]
         # v11.6: أزرار حقيقية من الدالة المركزية — لكل المسارات
         assert buttons == [GOLDEN["S1_username_chat"]["bot_buttons"]]
         built = build_alert_html(
@@ -130,7 +131,7 @@ class TestAlertRegression:
             "id": -1001234567890, "message_id": 456, "username": None,
         }
         alert, buttons = monitor._build_alert(sender, chat, "واجب", TEXT, {"msg_hash": "abc123"})
-        assert alert == GOLDEN["S2_private_chat"]["alert"]
+        assert _strip_rtl(alert) == GOLDEN["S2_private_chat"]["alert"]
         assert buttons == [GOLDEN["S2_private_chat"]["bot_buttons"]]
         built = build_alert_html(
             {"sender_id": 777000222, "sender_username": None, "sender_display": "سارة", "text": TEXT,
@@ -144,7 +145,7 @@ class TestAlertRegression:
         sender = {"id": 888000333, "display": "خالد", "username": None, "access_hash": 9998877766655}
         chat = {"group_link": "#", "title": None, "msg_link": "#"}
         alert, buttons = monitor._build_alert(sender, chat, "واجب", TEXT, {"msg_hash": "abc123"})
-        assert alert == GOLDEN["S3_no_username_hash"]["alert"]
+        assert _strip_rtl(alert) == GOLDEN["S3_no_username_hash"]["alert"]
         # بلا روابط → زر «عرض الرسالة» يختفي بصدق ويبقى مراسلة فقط
         assert buttons == [GOLDEN["S3_no_username_hash"]["bot_buttons"]]
         # بلا chat_id/message_id في chat → لا رابط قروب → الزران يُحذفان بصدق
@@ -161,7 +162,7 @@ class TestAlertRegression:
             "id": -1009876543210, "message_id": 789, "username": "eng_group",
         }
         alert, buttons = monitor._build_alert(sender, chat, "واجب", TEXT, {"msg_hash": "abc123"})
-        assert alert == GOLDEN["S4_unknown_title"]["alert"]
+        assert _strip_rtl(alert) == GOLDEN["S4_unknown_title"]["alert"]
         assert buttons == [GOLDEN["S4_unknown_title"]["bot_buttons"]]
         built = build_alert_html(
             {"sender_id": 999000444, "sender_username": "user_x", "sender_display": "مستخدم", "text": TEXT,
@@ -185,7 +186,7 @@ class TestAlertRegression:
             "id": -1001234567890, "message_id": 123, "username": "mygroup",
         }
         alert, _ = monitor._build_alert(sender_rich, chat, "واجب", TEXT, {"msg_hash": "abc123"})
-        assert alert == GOLDEN["S1_username_chat"]["alert"]
+        assert _strip_rtl(alert) == GOLDEN["S1_username_chat"]["alert"]
 
     @pytest.mark.asyncio
     async def test_alerts_never_carry_buttons_from_user_accounts(self, monitor):
@@ -209,7 +210,7 @@ class TestAlertRegression:
             assert "copy_abc123" not in alert
             # v17.4: سطر «🏷 قاعدة:» حُذف من النص الظاهر نهائياً (أي تسمية ممنوعة)
             assert "🏷 قاعدة:" not in alert
-            assert alert == GOLDEN["S1_username_chat"]["alert"]
+            assert _strip_rtl(alert) == GOLDEN["S1_username_chat"]["alert"]
         finally:
             object.__setattr__(CFG, "ALERT_BUTTONS_ENABLED", old)
 
@@ -282,7 +283,7 @@ class TestAlertRegression:
         assert methods == ["sendMessage"]
         sent_payload = bot.methods[0][1]
         # النص الأصلي حرفياً (v17.4) والأزرار كاملة
-        assert sent_payload["text"] == escape_alert_body(TEXT)
+        assert _strip_rtl(sent_payload["text"]) == escape_alert_body(TEXT)
         assert "نص الرساله :" not in sent_payload["text"]
         assert "👤" not in sent_payload["text"]
         assert "<blockquote>" not in sent_payload["text"]

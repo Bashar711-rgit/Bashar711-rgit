@@ -42,6 +42,7 @@ v16.5.0: مسار phone (https://t.me/+{phone}) أُزيل من سلسلة ال�
 
 from __future__ import annotations
 
+import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -120,6 +121,123 @@ ID_UNKNOWN_TEXT = "غير معروف"     # بلا معرف حقيقي — لا 
 MEDIA_ONLY_PLACEHOLDER = "📎 رسالة وسائط بلا نص"
 _MEDIA_BODY_ICONS = {"photo": "📷", "document": "📄", "webpage": "🔗", "other": "📎"}
 _MEDIA_BODY_NAMES = {"photo": "صورة", "document": "مرفق", "webpage": "رابط", "other": "وسائط"}
+
+# ═══════════════════════════════════════════════════════════════════════
+# ══ v17.8 — توحيد تصميم التنبيهات: اتجاه عربي RTL (طلب المالك) ══
+# ═══════════════════════════════════════════════════════════════════════
+# الحدود الصادقة (مواصفة المالك §9): Bot API لا يسمح بفرض محاذاة يمينية
+# حقيقية لفقاعة الرسالة ولا بموضعها على الشاشة — أفضل ما داخل حدود
+# تيليجرام هو تثبيت «الاتجاه الأساسي» لكل سطر عربي بمحرف الاتجاه غير
+# المرئي RLM (U+200F) فيبدأ النص العربي من اليمين وتحاذى الفقاعة يميناً
+# عند العرض (سلوك العملاء للأسطر RTL). قواعد إلزامية:
+#   * المحرف يُضاف في بداية السطر حصراً — صفر تغيير في المحتوى الظاهر:
+#     الروابط والمعرفات والأرقام والنصوص داخل السطر بقيمها الحرفية.
+#   * الأسطر الإنجليزية/الرقمية الصرفة تبقى كما هي (اتجاهها الطبيعي LTR).
+#   * معالج مركزي واحد (apply_alert_rtl_layout) تستهلكه كل مسارات البناء —
+#     لا محارف اتجاه عشوائية ولا منطق اتجاه مكرر في ملفات متعددة.
+RTL_MARK = "\u200f"  # RIGHT-TO-LEFT MARK
+
+# نطاقات الحروف القوية RTL (عربي/عبراني + أشكال العرض العربية)
+_RTL_STRONG_RE = re.compile(
+    r"[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+# نطاقات الحروف القوية LTR (لاتيني أساسي + ممتد + يوناني + سيريلي)
+_LTR_STRONG_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF]")
+
+
+def _line_first_strong(line: str) -> Optional[str]:
+    """اتجاه أول حرف قوي في السطر (heuristic أول-قوي UAX #9 مبسّط):
+    المحايدات (مسافات/ترقيم/أرقام/إيموجي/محارف تهيئة) تُتخطى — أول حرف
+    عربي/عبراني → rtl، أول حرف لاتيني/يوناني/سيريلي → ltr، بلا حرف قوي → None."""
+    try:
+        for ch in line:
+            if _RTL_STRONG_RE.match(ch):
+                return "rtl"
+            if _LTR_STRONG_RE.match(ch):
+                return "ltr"
+    except Exception:
+        return None
+    return None
+
+
+def _rtl_enabled() -> bool:
+    """علم ALERT_RTL_FORMAT (افتراضي true) — استيراد كسول: لا دورة
+    استيراد، والفشل يرجع الافتراضي المُفعّل (فشل-آمن)."""
+    try:
+        from config import CFG  # noqa: PLC0415 — كسول عمداً
+        return bool(getattr(CFG, "ALERT_RTL_FORMAT", True))
+    except Exception:
+        return True
+
+
+def apply_alert_rtl_layout(
+    text: Any, *, stats_out: Optional[Dict[str, int]] = None
+) -> str:
+    """v17.8 — المعالج المركزي الموحد لاتجاه نص التنبيه (كل المسارات).
+
+    * كل سطر يبدأ أول حروفه القوية عربياً يُسبق بمحرف RLM غير المرئي —
+      يعرض تيليجرام السطر RTL بمحاذاة يمينية قدر إمكانات المنصة.
+    * الأسطر الإنجليزية/الرقمية الصرفة تبقى كما هي حرفياً (بلا علامات).
+    * صفر تغيير في المحتوى الظاهر: المحرف في بداية السطر حصراً — الروابط
+      والمعرفات والأرقام داخل السطر تبقى بقيمها الحرفية إطلاقاً.
+    * idempotent: سطر مثبت من تمريرة سابقة لا يُضاعف محرفه.
+    * فشل-آمن: أي خطأ يعيد النص الأصلي كما هو + عداد rtl_format_errors.
+    * stats_out: dict اختياري يُملأ بـ {"lines": عدد الأسطر المثبتة}.
+    """
+    try:
+        raw = str(text if text is not None else "")
+        if not raw or not raw.strip():
+            if stats_out is not None:
+                stats_out["lines"] = 0
+            return raw
+        if not _rtl_enabled():
+            # العلم المغلق = سلوك v17.7 حرفياً (بلا معالجة ولا عدادات)
+            if stats_out is not None:
+                stats_out["lines"] = 0
+            return raw
+        marked = 0
+        out_lines: List[str] = []
+        for ln in raw.split("\n"):
+            if ln.startswith(RTL_MARK):
+                out_lines.append(ln)  # مثبت من تمريرة سابقة — لا تكرار
+                continue
+            if _line_first_strong(ln) == "rtl":
+                out_lines.append(RTL_MARK + ln)
+                marked += 1
+            else:
+                out_lines.append(ln)
+        result = "\n".join(out_lines)
+        if stats_out is not None:
+            stats_out["lines"] = marked
+        try:
+            metric_inc("rtl_messages_processed")
+            if marked:
+                metric_inc("rtl_lines_marked", marked)
+        except Exception:
+            pass
+        return result
+    except Exception:
+        try:
+            metric_inc("rtl_format_errors")
+        except Exception:
+            pass
+        try:
+            return str(text or "")
+        except Exception:
+            return ""
+
+
+def strip_alert_direction_marks(text: Any) -> str:
+    """إزالة محارف الاتجاه المضافة (RLM وأسرته) — للتوافق والاختبارات
+    ومطابقة البصمة. لا تُستخدم في بناء نص التنبيه إطلاقاً."""
+    try:
+        return re.sub(
+            r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", str(text or "")
+        )
+    except Exception:
+        return str(text or "")
+
+
 # v17.4: نص القالب يُرسل عبر parse_mode="html" في كل المسارات الحالية —
 # نفس خرائط التهراب في config.HTML_ESCAPE (لا استيراد دائري).
 _HTML_ESCAPE_MAP = str.maketrans({'"': "&quot;", "&": "&amp;", "<": "&lt;", ">": "&gt;"})
@@ -227,6 +345,10 @@ _METRIC_KEYS = (
     "realtime_resolve_found",       # مرات العثور على مرسل كامل (غير min)
     "realtime_resolve_usernames",   # مجموع اليوزرات النشطة الصالحة المستخرجة لحظياً
     "realtime_resolve_username_btn", # تنبيهات صار زر «مراسلة» فيها t.me بفضل الحل اللحظي
+    # ══ v17.8: توحيد تصميم التنبيهات — اتجاه RTL (طلب المالك) ══
+    "rtl_messages_processed",       # تنبيهات مُعالجة بالمعالج المركزي RTL
+    "rtl_lines_marked",             # مجموع أسطر عربية ثُبّت اتجاهها RLM
+    "rtl_format_errors",            # فشل معالجة الاتجاه (النص يمر كما هو)
 )
 
 
@@ -534,6 +656,10 @@ def build_alert_entity_pack(
     """
     del display_name, rule_tag, name_url_override, sender_id, msg_link, header_name, chat_id
     raw = resolve_alert_body_text(message_text, media_type)
+    # ══ v17.8: اتجاه RTL الموحد — على النص الخام قبل التهراب والقص (حتى
+    # يكون كشف أول-قوي على المحارف الأصلية) وبنفس المعالج المركزي لمسار
+    # Bot API — القالب موحد بين المسارين حرفياً.
+    raw = apply_alert_rtl_layout(raw)
     if len(raw) > max(64, int(plain_budget)):
         raw = raw[: max(64, int(plain_budget)) - 1].rstrip() + "…"
 
