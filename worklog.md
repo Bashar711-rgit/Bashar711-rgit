@@ -1,3 +1,28 @@
+## 2026-12-02 — v17.6 — طبقة «الوصول للمرسل وللرسالة» (link-access) — علاج الزرين من جذورهما
+
+### جوهر التغيير (حزمة المالك المرفقة — مُعتمدة أساسًا ثم عُلّقت على المسارات)
+**قاعدة البيانات**: 5 جداول جديدة (sender_usernames, sender_route_health, chat_profiles, chat_access, chat_topics) + أعمدة إضافية على sender_contacts/sender_access/alerts/alert_deliveries/group_messages — عبر LinkAccessMixin على المحركين، مرجع الأعمدة والقيم: docs/DATA_DICTIONARY_v17_6.md. القواعد: لا تخمين (القيمة الغائبة NULL)، access_hash بنوع min لا يستبدل صالحًا أبدًا، لا روابط من الهاتف، القروب القديم بلا روابط رسائل، يوزرنيم قصير/فاسد shape_valid=0 مستبعد من القراءة.
+
+### المراحل المنفذة (commits 8fbc46e → d8de7c8)
+1. **الاعتماد**: link_access_db.py + database.py (المرفق = v17.5 + باتش 5 مواضع حرفيًا) + migration 0008 (مرجعي — الكود يطبق نفس التعريفات عند الإقلاع) + 32/32 اختبار الحزمة (تكيف وحيد: CFG مجمدة → fixture حذف ملف DB بنمط v17.5).
+2. **الربط الكتابي (monitors.py)**: مرصد spawn_bg خارج المسار الحرج — upsert_chat_profile من كيان Telethon (أول رسالة ثم ≤6 ساعات)، record_chat_access عند الرصد (رسالة حية = عضو قارئ، role=None لا تخمين)، upsert_chat_topic عند أول ظهور + set_group_message_link_context، record_sender_access_detail (is_min/is_contact/is_mutual_contact من Telethon 1.45.0 — User.min موجود فعلاً) بالتوازي مع upsert_sender_access القائم؛ تصنيف sender_type النهائي (sender_chat_id==chat_id → anonymous_admin).
+3. **الربط القرائي (message_context/alert_bot)**: contact_candidates بمسار facts (route_order/blocked_routes/facts_usernames — السلوك القديم محفوظ عند غيابها)، build_group_urls بـ link_facts (resolve_chat_username يعوض فشل الحل الحي؛ بلا msg_id → جذر القروب بدل الحذف)، alert_ui callback يكمل اليوزرنيم من facts/resolve (الثقة low لا تُعرض كحقيقة).
+4. **الربط النتائجي (alert_delivery/alert_bot/main)**: record_sender_route_outcome للمسار المستخدم فعلاً بعد كل محاولة (BUTTON_USER_* → فشل لمسار user_id/openmessage؛ فشلان = حظر 6 ساعات)، update_alert_link_context + update_alert_delivery_routes لكل تنبيه (link_builder_version=17.6)، pre-heal يقرأ الحظر الدائم من DB بجليزة 60 ثانية فوق الذاكرة RAM (واجهتها بلا تغيير)، مهمة يومية prune_link_access_v176، get_alert_sender_by_hash يقرأ facts عند غياب اليوزرنيم.
+
+### الاختبارات (مخرج حقيقي)
+- الحزمة: 32/32 ناجح (tests/test_link_access_v176.py).
+- التكامل الجديد: 18 ناجح (tests/test_v176_integration.py) — السيناريوهات السبعة الإلزامية.
+- السويت الكاملة: 53 فشلًا = خط الأساس حرفيًا (39 test_dashboard_v15_1 + 11 v15_7 + 3 v15_8) — صفر جديد.
+- اختبار محدّث واحد بذات الماسورة: test_v17_buttons_spec.py::test_msg_id_zero_invalid (v17.6: msg_id=0 مع يوزرنيم → جذر القروب بدل الحذف — تحديث المالك v17.1 مكتمل المصدر).
+- إصلاح انحدار ذاتي أثناء العمل: bot_id/bot_username أعيدا إلى AlertBot.__init__ (كشفهما اختبار قائم).
+
+### الحدود
+- migration 0008 لم يطبق يدويًا على Supabase (لا وصول هنا) — الكود يطبق التعريفات نفسها عند الإقلاع (idempotent)؛ RLS على الجداول الجديدة يتطلب تطبيق SQL يدوي لاحقًا عند توفر الوصول.
+- linked_chat_id/member_count غير متوفرين على كيان Channel (ChannelFull حصراً) — يُخزنان NULL ولا تخمين.
+- التحقق الحي المطلوب (10+ تنبيهات حية) يتابع بعد النشر عبر اللوغ الموحد contact=/group_link= وsender_route_health.
+
+---
+
 ---
 ---
 ## 2026-12-01 — v17.4 — القالب الأدنى الإلزامي: نص الرسالة الأصلي فقط + الزران (طلب المالك)
