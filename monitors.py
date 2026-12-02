@@ -196,6 +196,8 @@ from unified_alerts import get_alert_gate, validate_and_repair_card
 # v15.1.0: مفاتيح التشغيل الجارية للوحة (فحص ذاكرة صفرية التكلفة في المسار
 # الحرج — dashboard.state بلا aiohttp/telethon/DB فاستيراده خفيف دائماً)
 from dashboard.state import DASH as _DASH
+# v17.7: مدقق شكل اليوزرنيم الموحد من طبقة الوصول (regex المواصفة)
+from link_access_db import is_valid_username as _la_is_valid_username  # noqa: E402
 from sender_resolver import (
     extract_flat as _sender_extract_flat,
     extract_sender as _sender_extract,
@@ -2320,6 +2322,142 @@ class EnhancedAccountMonitor:
         except Exception as _obs_err:
             logger.debug(f"v176 observability skipped [{self.account['name']}]: {type(_obs_err).__name__}")
 
+    # ═════════════════════════════════════════════════════════════════
+    # v17.7: الحل اللحظي للهوية قبل بناء زر «مراسلة» (طلب المالك)
+    # ═════════════════════════════════════════════════════════════════
+    async def _v177_realtime_resolve(self, data: Dict[str, Any]) -> None:
+        """الخوارزمية اللحظية (طلب المالك): مرسل بلا يوزرنيم يُحلّ حيًا عبر
+        MTProto لحظة بناء التنبيه (حساب المراقبة الذي رأى الرسالة +
+        access_hash من sender_access لأي حساب)، ويُكتب فورًا في قاعدة
+        البيانات (sender_contacts/sender_usernames/sender_access)، ثم
+        تُعاد قراءة facts — فيصبح زر «مراسلة» رابط t.me يعمل عند أي ناقر
+        إن كان للمرسل أي يوزرنيم متاح (الضمان الكامل للفتح)، وإلا يبقى
+        سلّم tg://user عبر MTProto-first + callback الاحتياطي.
+
+        فشل-آمن بالكامل: أي خطأ أو مهلة (سقف REALTIME_SENDER_RESOLVE_TIMEOUT_S)
+        لا تؤخر التنبيه أكثر من السقف ولا توقفه — الكيان min لا يُعتمد منه
+        يوزرنيم (لا تخمين)."""
+        try:
+            if not bool(getattr(CFG, "REALTIME_SENDER_RESOLVE_ENABLED", True)):
+                return
+            sid = int(data.get("sender_id") or 0)
+            if sid <= 0 or not self.client or not self.db:
+                return
+            # الهوية المخفية/المحذوفة/البوت: لا يوزرنيم قابل للاستخراج
+            _st = str(data.get("sender_type") or "").strip().lower()
+            if data.get("sender_is_deleted") or _st in ("channel", "anonymous_admin", "deleted"):
+                return
+            # يوزرنيم صالح جاهز (الحدث أو facts) → لا حاجة للحل الحي
+            try:
+                _facts0 = data.get("_v176_contact_facts") or {}
+                if _la_is_valid_username(str(data.get("sender_username") or "")):
+                    return
+                for _n in (_facts0.get("usernames") or []):
+                    if _la_is_valid_username(str(_n or "")):
+                        return
+            except Exception:
+                pass
+            from sender_resolver import sender_intel as _si_rt
+
+            _acc = str(self.account.get("name") or "")
+
+            async def _db_lookup():
+                try:
+                    best = await self.db.get_best_access(sid, prefer_account=_acc)
+                    if best and best.get("access_hash"):
+                        return {"access_hash": int(best["access_hash"]), "username": None}
+                except Exception:
+                    pass
+                return None
+
+            _to = max(0.5, float(getattr(CFG, "REALTIME_SENDER_RESOLVE_TIMEOUT_S", 3.0) or 3.0))
+            try:
+                result = await asyncio.wait_for(
+                    _si_rt.resolve_entity(
+                        self.client, sid,
+                        access_hash=data.get("sender_access_hash"),
+                        db_lookup=_db_lookup,
+                    ),
+                    timeout=_to,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as _rt_err:
+                logger.debug(f"v177 realtime resolve error [{_acc}] sid={sid}: {type(_rt_err).__name__}")
+                return
+            if result is None or not getattr(result, "ok", False):
+                logger.debug(f"v177 realtime resolve miss [{_acc}] sid={sid}")
+                return
+            entity = getattr(result, "entity", None)
+            if entity is None or bool(getattr(entity, "min", False)):
+                # كيان min — لا يوزرنيم موثوق منه (لا تخمين)
+                return
+            _method = str(getattr(result, "method", "") or "")
+            _unames: List[str] = []
+            _u0 = str(getattr(entity, "username", None) or "").strip().lstrip("@")
+            if _u0:
+                _unames.append(_u0)
+            try:
+                for _ru in (getattr(entity, "usernames", None) or []):
+                    _rn = str(getattr(_ru, "username", None) or "").strip().lstrip("@")
+                    if _rn and _rn not in _unames:
+                        _unames.append(_rn)
+            except Exception:
+                pass
+            _ah = getattr(entity, "access_hash", None)
+            _valid = [u for u in _unames if _la_is_valid_username(u)]
+            # ── الكتابة اللحظية في DB (فشل-آمن مستقل) ──
+            try:
+                await self.db.upsert_sender_contact({
+                    "sender_id": sid,
+                    "username": (_u0 or None),
+                    "usernames": (_unames or None),
+                    "chat_id": data.get("chat_id"),
+                    "message_id": data.get("message_id"),
+                    "owner_account": data.get("owner_account") or data.get("account_name", _acc),
+                })
+            except Exception as _w_err:
+                logger.debug(f"v177 db write skipped [{_acc}]: {type(_w_err).__name__}")
+            try:
+                if isinstance(_ah, int) and _ah != 0:
+                    await self.db.record_sender_access_detail(
+                        sid, _acc, access_hash=int(_ah),
+                        is_min=(bool(getattr(entity, "min", False))
+                                if getattr(entity, "min", None) is not None else None),
+                        is_contact=(bool(getattr(entity, "contact", False))
+                                    if getattr(entity, "contact", None) is not None else None),
+                        is_mutual_contact=(bool(getattr(entity, "mutual_contact", False))
+                                           if getattr(entity, "mutual_contact", None) is not None else None),
+                        seen_in_chat_id=int(data.get("chat_id") or 0) or None,
+                        verified=True,
+                    )
+            except Exception as _w2_err:
+                logger.debug(f"v177 access write skipped [{_acc}]: {type(_w2_err).__name__}")
+            # ── تحديث بيانات التنبيه وإعادة قراءة facts (نفس اللحظة) ──
+            if _valid:
+                if not str(data.get("sender_username") or "").strip():
+                    data["sender_username"] = _valid[0]
+                _existing = data.get("sender_usernames") or []
+                _merged = list(_valid) + [
+                    x for x in (_existing if isinstance(_existing, list) else [])
+                    if x not in _valid
+                ]
+                data["sender_usernames"] = _merged
+            if isinstance(_ah, int) and _ah != 0 and data.get("sender_access_hash") is None:
+                data["sender_access_hash"] = _ah
+            try:
+                _cf = await self.db.get_contact_facts(sid)
+                if isinstance(_cf, dict):
+                    data["_v176_contact_facts"] = _cf
+            except Exception:
+                pass
+            logger.info(
+                f"v177 realtime resolve [{_acc}] sid={sid} method={_method} "
+                f"usernames={len(_unames)} valid={len(_valid)}"
+            )
+        except Exception as _e:
+            logger.debug(f"v177 realtime resolve skipped [{self.account.get('name')}]: {type(_e).__name__}")
+
     def _start_session_rotation(self):
         if self._session_rotate_task and not self._session_rotate_task.done(): return
         self._session_rotate_task = asyncio.create_task(self._session_rotate_loop())
@@ -3251,6 +3389,15 @@ class EnhancedAccountMonitor:
                 data["_v176_link_facts"] = _lf
         except Exception as _lf_err:
             logger.debug(f"v176 link_facts skipped [{self.account['name']}]: {type(_lf_err).__name__}")
+
+        # ══ v17.7 (طلب المالك): الحل اللحظي للهوية — مرسل بلا يوزرنيم
+        # يُحلّ حيًا عبر MTProto لحظة البناء ويُكتب في DB ثم تُعاد قراءة
+        # facts (ضمان زر مراسلة يفتح محادثة فعلاً — t.me عند توفر أي
+        # يوزرنيم، وإلا سلّم tg://user المعتاد). فشل-آمن بمهلة سقفية.
+        try:
+            await self._v177_realtime_resolve(data)
+        except Exception as _rr_err:
+            logger.debug(f"v177 realtime resolve wrapper skipped [{self.account['name']}]: {type(_rr_err).__name__}")
         chat_access_hash = data.get("chat_access_hash"); chat_username = data.get("chat_username")
         display_name = f"{sender_first_name or ''} {sender_last_name or ''}".strip()
         send_clients = await self._resolve_send_clients(data)

@@ -568,6 +568,13 @@ class _ConfigData:
     # زر «عرض الرسالة»: fallback = يظهر فقط حين لا يوجد رابط مجموعة (الحالي) |
     # always = ثلاثة أزرار في الصف عند توفر الروابط (يتطلب موافقة المالك على التخطيط).
     ALERT_VIEW_BUTTON_MODE: str
+    # ══ v17.7 الحل اللحظي للهوية (طلب المالك) ══
+    # قبل بناء زر «مراسلة»: مرسل بلا يوزرنيم يُحلّ حيًا عبر MTProto
+    # (حساب المراقبة الذي رأى الرسالة + access_hash من sender_access)
+    # ويُكتب في DB لحظةً — يوزرنيم نشط = رابط t.me يعمل عند أي ناقر
+    # (ضمان الفتح)، وإلا يبقى tg://user عبر MTProto-first + callback.
+    REALTIME_SENDER_RESOLVE_ENABLED: bool
+    REALTIME_SENDER_RESOLVE_TIMEOUT_S: float
     # تصدير روابط الدعوة للمصادر الخاصة (false حتى موافقة المالك — عمليات حية).
     ALERT_INVITE_EXPORT_ENABLED: bool
     # سقف انتظار إثراء المرسل قبل بناء زر «مراسلة» (ملّي ثانية) في مسار الإرسال.
@@ -1069,6 +1076,9 @@ class Config:
             ALERT_VIEW_BUTTON_MODE=str(SecretManager.get("ALERT_VIEW_BUTTON_MODE", "fallback", required=False) or "fallback").strip().lower(),
             ALERT_INVITE_EXPORT_ENABLED=SecretManager.get_bool("ALERT_INVITE_EXPORT_ENABLED", False),
             ALERT_SENDER_WAIT_MS=SecretManager.get_int("ALERT_SENDER_WAIT_MS", 600, required=False),
+            # ══ v17.7 الحل اللحظي للهوية (طلب المالك) ══
+            REALTIME_SENDER_RESOLVE_ENABLED=SecretManager.get_bool("REALTIME_SENDER_RESOLVE_ENABLED", True),
+            REALTIME_SENDER_RESOLVE_TIMEOUT_S=SecretManager.get_float("REALTIME_SENDER_RESOLVE_TIMEOUT_S", 3.0, required=False),
             ALERT_TG_USER_BLOCK_TTL_PRIVACY_S=SecretManager.get_int("ALERT_TG_USER_BLOCK_TTL_PRIVACY_S", 21600, required=False),
             ALERT_TG_USER_BLOCK_TTL_TRANSIENT_S=SecretManager.get_int("ALERT_TG_USER_BLOCK_TTL_TRANSIENT_S", 300, required=False),
             ALERT_TIMEOUT_DUP_CHECK=SecretManager.get_bool("ALERT_TIMEOUT_DUP_CHECK", False),
