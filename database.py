@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
 database.py – Unified Async Database Layer v14.5.1 (HARDENED EDITION)
+v17.6 — link-access layer (sender_usernames, sender_route_health, chat_profiles,
+        chat_access, chat_topics + أعمدة إضافية) عبر link_access_db.LinkAccessMixin.
 Supports: SQLite (aiosqlite) and PostgreSQL (asyncpg)
 Compatible with: config.py v14.5.1, monitors.py v9.7, filter_engine.py v14.5.1
 
@@ -72,6 +74,7 @@ from cachetools import TTLCache
 from loguru import logger
 
 from config import CFG, json_dumps, json_loads
+from link_access_db import LinkAccessMixin  # v17.6: الوصول للمرسل وللرسالة
 
 # =============================================================================
 # Conditional imports
@@ -348,7 +351,7 @@ def _verify_gz(path: str, expected_digest: str) -> bool:
 # =============================================================================
 # Unified Database Class
 # =============================================================================
-class EnhancedDatabase:
+class EnhancedDatabase(LinkAccessMixin):
     def __init__(self) -> None:
         self.db_type = CFG.DB_TYPE
         self._pool: Any = None
@@ -421,6 +424,7 @@ class EnhancedDatabase:
             await self._migrate_intel_entities()
             await self._migrate_queue_inflight()
             await self._migrate_panel_auth()
+            await self._migrate_link_access_v176()  # v17.6
             await self._ensure_queue_dedup_index()
             await self._create_indexes()
             self.is_connected = True
@@ -2614,6 +2618,15 @@ class EnhancedDatabase:
                 logger.debug(
                     f"username-history hook skipped: "
                     f"{type(_uh_err).__name__}: {str(_uh_err)[:120]}"
+                )
+            # v17.6: أسماء المستخدم النشطة + سياق الهوية (fail-safe، صفر تغيير
+            # على نقاط الاستدعاء — يقرأ نفس القاموس الممرَّر).
+            try:
+                await self._v176_after_contact_upsert(data)
+            except Exception as _la_err:
+                logger.debug(
+                    f"link-access hook skipped: "
+                    f"{type(_la_err).__name__}: {str(_la_err)[:120]}"
                 )
         except Exception as e:
             logger.error(f"upsert_sender_contact error: {e}")
