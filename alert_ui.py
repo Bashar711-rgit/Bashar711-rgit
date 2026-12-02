@@ -361,6 +361,36 @@ class AlertBotClient:
                 lines.append(f"المعرف: ID {sender_id}")
             if msg_link:
                 lines.append(f"رابط الرسالة: {msg_link}")
+            # ══ v17.6 (المرحلة 2-د/3-هـ): إكمال اليوزرنيم من DB عند غيابه في
+            # البطاقة — get_contact_facts (الأسماء النشطة الصالحة) ثم
+            # resolve_sender_username (سلّم المصادر). درجة الثقة low لا
+            # تُعرض كحقيقة — تُستبعد (مواصفة المالك). فشل-آمن بالكامل.
+            if not username and sender_id:
+                try:
+                    _sid_str = str(sender_id).strip()
+                    if _sid_str.upper().startswith("ID"):
+                        _sid_str = _sid_str[2:].strip()
+                    _sid_i = int(_sid_str or 0)
+                except Exception:
+                    _sid_i = 0
+                if _sid_i > 0:
+                    try:
+                        _facts = await self.db.get_contact_facts(_sid_i)
+                        _names = (_facts or {}).get("usernames") or []
+                        if _names:
+                            username = str(_names[0])
+                    except Exception as _f_err:
+                        logger.debug(f"contactinfo facts failed: {type(_f_err).__name__}")
+                    if not username:
+                        try:
+                            _res = await self.db.resolve_sender_username(_sid_i)
+                            if _res and _res.get("username") \
+                                    and _res.get("confidence") in ("high", "medium"):
+                                username = str(_res["username"])
+                        except Exception as _r_err:
+                            logger.debug(f"contactinfo resolve failed: {type(_r_err).__name__}")
+                    if username and "اليوزرنيم:" not in "\n".join(lines):
+                        lines.append(f"اليوزرنيم: {username}")
             if len(lines) == 1:
                 lines.append("(لا توجد معلومات متاحة)")
             info_text = "\n".join(lines)

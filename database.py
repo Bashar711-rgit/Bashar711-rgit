@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
 database.py – Unified Async Database Layer v14.5.1 (HARDENED EDITION)
+v17.6 — link-access layer (sender_usernames, sender_route_health, chat_profiles,
+        chat_access, chat_topics + أعمدة إضافية) عبر link_access_db.LinkAccessMixin.
 Supports: SQLite (aiosqlite) and PostgreSQL (asyncpg)
 Compatible with: config.py v14.5.1, monitors.py v9.7, filter_engine.py v14.5.1
 
@@ -72,6 +74,7 @@ from cachetools import TTLCache
 from loguru import logger
 
 from config import CFG, json_dumps, json_loads
+from link_access_db import LinkAccessMixin  # v17.6: الوصول للمرسل وللرسالة
 
 # =============================================================================
 # Conditional imports
@@ -348,7 +351,7 @@ def _verify_gz(path: str, expected_digest: str) -> bool:
 # =============================================================================
 # Unified Database Class
 # =============================================================================
-class EnhancedDatabase:
+class EnhancedDatabase(LinkAccessMixin):
     def __init__(self) -> None:
         self.db_type = CFG.DB_TYPE
         self._pool: Any = None
@@ -421,6 +424,7 @@ class EnhancedDatabase:
             await self._migrate_intel_entities()
             await self._migrate_queue_inflight()
             await self._migrate_panel_auth()
+            await self._migrate_link_access_v176()  # v17.6
             await self._ensure_queue_dedup_index()
             await self._create_indexes()
             self.is_connected = True
@@ -2615,6 +2619,15 @@ class EnhancedDatabase:
                     f"username-history hook skipped: "
                     f"{type(_uh_err).__name__}: {str(_uh_err)[:120]}"
                 )
+            # v17.6: أسماء المستخدم النشطة + سياق الهوية (fail-safe، صفر تغيير
+            # على نقاط الاستدعاء — يقرأ نفس القاموس الممرَّر).
+            try:
+                await self._v176_after_contact_upsert(data)
+            except Exception as _la_err:
+                logger.debug(
+                    f"link-access hook skipped: "
+                    f"{type(_la_err).__name__}: {str(_la_err)[:120]}"
+                )
         except Exception as e:
             logger.error(f"upsert_sender_contact error: {e}")
 
@@ -3432,6 +3445,33 @@ class EnhancedDatabase:
                 out["username"] = contact.get("username")
                 out["access_hash"] = contact.get("access_hash")
                 out["first_name"] = contact.get("first_name")
+            # ══ v17.6 (المرحلة 3-هـ): عند غياب اليوزرنيم لا نكتفي بـ
+            # sender_contacts.username — نقرأ حقائق get_contact_facts
+            # (sender_usernames النشطة الصالحة — الأساسي أولاً) ثم سلّم
+            # resolve_sender_username. درجة الثقة low لا تُعتمد كحقيقة
+            # (لا إرسال إلى اسم قديم غير مؤكد). فشل-آمن — بلا تغيير في
+            # الواجهة ولا في الحقول الأخرى.
+            if not out.get("username"):
+                try:
+                    _sid0 = int(row["sender_id"] or 0)
+                except Exception:
+                    _sid0 = 0
+                if _sid0 > 0:
+                    try:
+                        _facts = await self.get_contact_facts(_sid0)
+                        _names = (_facts or {}).get("usernames") or []
+                        if _names:
+                            out["username"] = str(_names[0])
+                    except Exception:
+                        pass
+                    if not out.get("username"):
+                        try:
+                            _res = await self.resolve_sender_username(_sid0)
+                            if _res and _res.get("username") \
+                                    and _res.get("confidence") in ("high", "medium"):
+                                out["username"] = str(_res["username"])
+                        except Exception:
+                            pass
             return out
         except Exception:
             return None

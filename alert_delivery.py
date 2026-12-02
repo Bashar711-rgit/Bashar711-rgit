@@ -156,6 +156,71 @@ def _parse_retry_after(text: Any) -> Optional[int]:
     return None
 
 
+# ══ v17.6 (المرحلة 3): التعلّم من الإنتاج — كتابة نتيجة المسار ══
+# وسياق الروابط في DB بعد كل محاولة إرسال — فشل-آمن بالكامل: أي خطأ
+# هنا لا يؤثر على التسليم ولا على الإيصال القائم (مواصفة §5 نقاط الربط).
+async def _v176_record_db_outcomes(db: Any, spec: AlertSpec, data: Dict[str, Any], alert_bot: Any, error_class: str = "") -> None:
+    if db is None:
+        return
+    # ── أ) نتيجة المسار الفعلي → sender_route_health ──
+    try:
+        outcomes = getattr(alert_bot, "last_route_outcomes", None) or {}
+        sid = int(outcomes.get("sender_id") or getattr(spec.sender, "id", 0) or 0)
+        if sid > 0:
+            for _f in (outcomes.get("failed") or []):
+                try:
+                    _route, _err = (_f if isinstance(_f, tuple) else (str(_f), ""))
+                    await db.record_sender_route_outcome(
+                        sid, str(_route), False, error_class=str(_err or "")[:80])
+                except Exception:
+                    pass
+            _ok_route = str(outcomes.get("ok") or "")
+            if _ok_route and _ok_route not in ("none",):
+                await db.record_sender_route_outcome(sid, _ok_route, True)
+    except Exception as e:
+        logger.debug(f"v176 route outcome record skipped: {type(e).__name__}")
+    # ── ب) سياق الروابط الفعلي → alerts ──
+    lc: Dict[str, Any] = {}
+    try:
+        lc = dict(getattr(alert_bot, "last_link_context", None) or {})
+    except Exception:
+        lc = {}
+    try:
+        fields: Dict[str, Any] = {"link_builder_version": "17.6"}
+        if data.get("sender_type"):
+            fields["sender_type"] = data.get("sender_type")
+        if data.get("sender_chat_id") is not None:
+            fields["sender_chat_id"] = data.get("sender_chat_id")
+        if lc.get("contact_route"):
+            fields["contact_route"] = lc.get("contact_route")
+        if lc.get("contact_candidates") is not None:
+            fields["contact_candidates_json"] = lc.get("contact_candidates")
+        if lc.get("msg_link_kind"):
+            fields["msg_link_kind"] = lc.get("msg_link_kind")
+        if lc.get("msg_link_fallback"):
+            fields["msg_link_fallback"] = lc.get("msg_link_fallback")
+        if lc.get("group_link_fallback"):
+            fields["group_link_fallback"] = lc.get("group_link_fallback")
+        if lc.get("sender_type") and not fields.get("sender_type"):
+            fields["sender_type"] = lc.get("sender_type")
+        if lc:
+            await db.update_alert_link_context(spec.message_hash, **fields)
+    except Exception as e:
+        logger.debug(f"v176 alert link context skipped: {type(e).__name__}")
+    # ── ج) مسار التسليم → alert_deliveries (آخر محاولة) ──
+    try:
+        if lc:
+            await db.update_alert_delivery_routes(
+                spec.message_hash,
+                contact_route=lc.get("contact_route") or None,
+                link_kind=lc.get("msg_link_kind") or None,
+                link_used=lc.get("link_used") or None,
+                contact_error_class=(str(error_class or "")[:80] or None),
+            )
+    except Exception as e:
+        logger.debug(f"v176 delivery routes skipped: {type(e).__name__}")
+
+
 async def _optional_timeout_dup_check(bot_message_lookup, spec: AlertSpec) -> bool:
     """فحص مكرر اختياري بعد مهلة غامضة (مواصفة §5.3 TRANSIENT) — خلف
     ALERT_TIMEOUT_DUP_CHECK (افتراضي false): يبحث في آخر رسائل الهدف عن
@@ -238,6 +303,12 @@ async def deliver_alert(
             ok, method, reason = await alert_bot.send(data, analysis, **send_kwargs)
         except Exception as e:
             ok, method, reason = False, None, f"{type(e).__name__}: {str(e)[:200]}"
+        # ══ v17.6 (المرحلة 3): التعلّم من الإنتاج بعد كل محاولة — فشل-آمن ══
+        _v176_cls, _ = classify_send_error(None, reason) if not ok else ("", "")
+        try:
+            await _v176_record_db_outcomes(db, spec, data, alert_bot, error_class=_v176_cls)
+        except Exception as _v176_err:
+            logger.debug(f"v176 db outcomes skipped: {type(_v176_err).__name__}")
         receipt.tier = str(getattr(alert_bot, "last_tier", "") or receipt.tier or "")
         receipt.transport = "bot_api"
         if ok:

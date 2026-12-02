@@ -993,6 +993,9 @@ def contact_candidates(
     deleted: Any,
     *,
     sender_type: Any = "",
+    route_order: Any = None,
+    blocked_routes: Any = None,
+    facts_usernames: Any = None,
 ) -> List[str]:
     """══ قائمة مرشّحي زر «مراسلة» بالترتيب (v17.2 — الميزة الإلزامية) ══
 
@@ -1011,46 +1014,104 @@ def contact_candidates(
          = لا رابط وهمي ولا معرف افتراضي والسبب يُسجَّل).
 
     القائمة هي أيضاً سلّم إعادة الإرسال عند رفض الزر: BUTTON_USER_* →
-    المرشّح التالي ← نُفدت → حذف زر المراسلة فقط ← زر callback الاحتياطي."""
+    المرشّح التالي ← نُفدت → حذف زر المراسلة فقط ← زر callback الاحتياطي.
+
+    v17.6 (مواصفة المرحلة 2): معاملات اختيارية من حقائق DB
+    (get_contact_facts) — بلا تغيير في التوقيع ولا السلوك القديم عند
+    غيابها:
+      route_order      — ترتيب المسارات الصالحة الآن من facts
+                         (username→user_id→openmessage→callback)،
+                         يُعيد ترتيب السلّم ويستبعد المسارات غير الصالحة.
+      blocked_routes   — مسارات محظورة (فشلان متتاليان في الإنتاج،
+                         sender_route_health) — تُستبعد مرشحوها كلياً.
+      facts_usernames  — الأسماء النشطة الصالحة من sender_usernames
+                         (الأساسي أولاً) — تُدمج قبل usernames الممرّرة.
+    """
     st = str(sender_type or "").strip().lower()
     try:
         sid = int(sender_id or 0)
     except Exception:
         sid = 0
     # المواصفة: محذوف/مخفي → لا مرشّح إطلاقاً (الزر يُحذف) — معرّف القناة
-    # ليس معرّف مستخدم قابل للمراسلة.
-    if deleted or st in ("channel", "deleted"):
+    # ليس معرّف مستخدم قابل للمراسلة. v17.6: anonymous_admin مثبت صراحة.
+    if deleted or st in ("channel", "deleted", "anonymous_admin"):
         return []
-    out: List[str] = []
-    try:
-        raw_list = list(usernames or [])
-    except Exception:
-        raw_list = []
-    for raw in raw_list:
-        if isinstance(raw, str):
-            u = clean_candidate_username(raw)
-        elif isinstance(raw, dict):
-            u = clean_candidate_username(raw.get("username"))
-        else:
-            u = clean_candidate_username(getattr(raw, "username", None))
+
+    def _extract_names(raw: Any) -> List[str]:
+        names: List[str] = []
+        try:
+            for raw_item in (raw or []):
+                if isinstance(raw_item, str):
+                    u = clean_candidate_username(raw_item)
+                elif isinstance(raw_item, dict):
+                    u = clean_candidate_username(raw_item.get("username"))
+                else:
+                    u = clean_candidate_username(getattr(raw_item, "username", None))
+                if u:
+                    names.append(u)
+        except Exception:
+            pass
+        return names
+
+    # v17.6: الدمج — حقائق DB أولاً (الأساسي نشط صالح) ثم الممرّر، بلا تكرار.
+    _names: List[str] = []
+    for _u in _extract_names(facts_usernames) + _extract_names(usernames):
+        if _u not in _names:
+            _names.append(_u)
+
+    # مرشحو كل مسار (بلا ترتيب بعد) — عبر الدالة المركزية الوحيدة
+    _by_route: Dict[str, List[str]] = {"username": [], "user_id": [], "openmessage": []}
+    for u in _names:
         # v17.2: البناء عبر الدالة المركزية الوحيدة build_sender_contact_url
         url = build_sender_contact_url(None, u)
-        if url and url not in out:
-            out.append(url)
+        if url and url not in _by_route["username"]:
+            _by_route["username"].append(url)
     # v17.1: tg://user?id مرشّح رسمي — يُسلّم عبر مسار MTProto-first
     # (Bot API وحده يرفضه BUTTON_USER_* فيتقدّم السلّم للمرشّح التالي).
-    # v17.2: البناء عبر الدالة المركزية الوحيدة build_sender_contact_url.
     uid = build_sender_contact_url(sid, None)
-    if uid and uid not in out:
-        out.append(uid)
+    if uid:
+        _by_route["user_id"].append(uid)
     # tg://openmessage ليست صيغة مضمونة (مواصفة المالك v17.2) — مرشّح
     # احتياطي أخير فرصةٌ أخيرة، لا تعتمد عليها السلالم كضمانة أبداً
     # (بمعرّف حقيقي فقط — بلا معرّف لا مرشّح tg:// إطلاقاً).
     if sid > 0:
+        _by_route["openmessage"].append(f"tg://openmessage?user_id={sid}")
+
+    _blocked = set()
+    try:
+        _blocked = {str(r or "").strip().lower() for r in (blocked_routes or []) if r}
+    except Exception:
+        _blocked = set()
+
+    # ══ v17.6: سلّم المسارات من facts عند توفرها ══
+    # مشوّه الأنواع (ليس قائمة/مجموعة) → يُتجاهل ويُعاد السلوك القديم (فشل-آمن)
+    if route_order is not None and not isinstance(route_order, (list, tuple, set, frozenset)):
+        route_order = None
+    if route_order is not None:
+        out: List[str] = []
+        try:
+            _order = [str(r or "").strip().lower() for r in (route_order or [])]
+        except Exception:
+            _order = []
+        for route in _order:
+            if route in _blocked or route in ("none", "callback"):
+                continue
+            for url in _by_route.get(route, []):
+                if url and url not in out:
+                    out.append(url)
+        return out
+
+    # ══ المسار القديم (بلا facts) — نفس السلوك حرفياً + استبعاد المحظور ══
+    out2: List[str] = []
+    if "username" not in _blocked:
+        out2.extend(_by_route["username"])
+    if "user_id" not in _blocked and uid and uid not in out2:
+        out2.append(uid)
+    if "openmessage" not in _blocked and sid > 0:
         om = f"tg://openmessage?user_id={sid}"
-        if om not in out:
-            out.append(om)
-    return out
+        if om not in out2:
+            out2.append(om)
+    return out2
 
 
 def parse_tme_message_link(link: Any) -> Optional[Dict[str, Any]]:
@@ -1103,6 +1164,8 @@ def build_group_urls(
     chat: Any = None,
     chat_id: Any = None,
     message: Any = None,
+    *,
+    link_facts: Any = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """══ (primary, fallback) لزر «جروب»/سطر «رابط الرساله» (الخطوة 3) ══
 
@@ -1110,6 +1173,10 @@ def build_group_urls(
              collect_message_context أو مفاتيح data مباشرة).
     chat_id: معرّف المحادثة (int أو نص "-100...") — يفوق قيمة chat dict.
     message: dict فيه message_id.
+    link_facts: اختياري v17.6 — حقائق DB من get_message_link_facts
+             (username المُحلول من resolve_chat_username، topic_id،
+             internal_id) — تُستخدم فقط عند غياب القيمة في chat dict
+             (فشل الحل الحي أو غياب اليوزرنيم).
 
     يعيد (primary, fallback) أو (None, None):
       1) قروب عام (يوزرنيم نشط)  → https://t.me/{u}[/{topic}/{mid}]
@@ -1118,8 +1185,11 @@ def build_group_urls(
          fallback: tg://privatepost?channel={inner}&post={mid}[&topic={topic}]
       3) قروب فيه Topics → topic_id يُحقن قبل msg_id — الموضوع العام
          General (1) لا يحتاج topic فلا يُضاف.
-      4) قروب عادي قديم (بلا -100 وبلا username) أو msg_id غير صالح
-         → (None, None) ويُحذف الزر — لا روابط وهمية.
+      4) v17.6: بلا msg_id صالح مع وجود رابط للقروب (يوزرنيم أو -100)
+         → جذر القروب (t.me/{u} أو t.me/c/{inner}) بدل الحذف —
+         group_link=root في اللوغ (تحديث المالك v17.1 مكتمل المصدر).
+      5) قروب عادي قديم (بلا -100 وبلا username) → (None, None) —
+         ويُحذف الزر فقط إن لم يوجد أي رابط إطلاقاً.
 
     الرابط لا يُبنى من عنوان القروب أبداً (username/ids حصراً)."""
     try:
@@ -1129,19 +1199,30 @@ def build_group_urls(
             mid = int(_ctx_or_none(ms.get("message_id")) or 0)
         except Exception:
             mid = 0
-        if mid <= 0:
-            return (None, None)
         try:
             topic = int(_ctx_or_none(ch.get("topic_id")) or 0)
         except Exception:
             topic = 0
+        _facts = link_facts if isinstance(link_facts, dict) else {}
+        if not topic:
+            try:
+                topic = int(_facts.get("topic_id") or 0)
+            except Exception:
+                topic = 0
         # الموضوع العام General (1) لا يُضاف — بقية المواضيع قبل msg_id
         topic_seg = str(topic) if (topic and topic > 1) else ""
         _uname_raw = (ch.get("chat_username")
                       if ch.get("chat_username") is not None
                       else ch.get("username"))
         uname = clean_candidate_username(_uname_raw)
+        # v17.6: تعويض فشل الحل الحي — اليوزرنيم المُحلول من DB
+        # (resolve_chat_username عبر get_message_link_facts) عند غيابه.
+        if not uname:
+            uname = clean_candidate_username(_facts.get("username"))
         if uname and _USERNAME_RE.match(uname):
+            if mid <= 0:
+                # v17.6: جذر القروب بدل الحذف (group_link=root)
+                return (f"https://t.me/{uname}", None)
             mid_seg = f"{topic_seg}/{mid}" if topic_seg else f"{mid}"
             fb = f"tg://resolve?domain={uname}&post={mid}"
             if topic_seg:
@@ -1149,9 +1230,14 @@ def build_group_urls(
             return (f"https://t.me/{uname}/{mid_seg}", fb)
         raw_cid = _ctx_or_none(chat_id if chat_id not in (None, "") else ch.get("chat_id"))
         s = str(raw_cid or "")
+        if not s.startswith("-100") and _facts.get("internal_id"):
+            s = f"-100{_facts['internal_id']}"
         if s.startswith("-100"):
             inner = s[4:]
             if inner.isdigit() and int(inner) > 0:
+                if mid <= 0:
+                    # v17.6: جذر القروب الخاص بدل الحذف (group_link=root)
+                    return (f"https://t.me/c/{inner}", None)
                 mid_seg = f"{topic_seg}/{mid}" if topic_seg else f"{mid}"
                 fb = f"tg://privatepost?channel={inner}&post={mid}"
                 if topic_seg:
