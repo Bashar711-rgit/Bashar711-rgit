@@ -1076,6 +1076,27 @@ def build_alert_html(
     }
 
 
+def _route_of_candidate(url: Any) -> str:
+    """v17.6: مرشّح مراسلة → اسم مسار sender_route_health (لا تخمين)."""
+    u = str(url or "").strip()
+    if u.startswith("tg://openmessage"):
+        return "openmessage"
+    if u.startswith("tg://user?id="):
+        return "user_id"
+    if u.startswith("https://t.me/"):
+        return "username"
+    return "callback"
+
+
+def _error_class_of(desc: str, default: str = "BUTTON_USER_INVALID") -> str:
+    """أول رمز BUTTON_* من وصف خطأ تيليجرام — وإلا الافتراضي المُمرر."""
+    try:
+        m = re.search(r"BUTTON_[A-Z_]+", str(desc or "").upper())
+        return m.group(0)[:60] if m else default
+    except Exception:
+        return default
+
+
 class AlertBot:
     """مُرسِل التنبيهات عبر Telegram Bot API (aiohttp).
 
@@ -1092,6 +1113,7 @@ class AlertBot:
         chat_id: Any = None,
         timeout: float = 12.0,
         max_retries: int = 3,
+        db: Any = None,
     ) -> None:
         self.token = str(token or "").strip()
         try:
@@ -1100,8 +1122,13 @@ class AlertBot:
             self.chat_id = 0
         self.timeout = float(timeout or 12.0)
         self.max_retries = max(1, int(max_retries or 3))
-        self.bot_id: Optional[int] = None
-        self.bot_username: Optional[str] = None
+        # v17.6 (المرحلة 3): db اختياري — فحص الحظر الدائم من DB
+        # (sender_route_health) بجليزة 60 ثانية فوق الذاكرة RAM القديمة
+        # (واجهتها بلا تغيير)، وتتبّع نتيجة المسار الفعلي لكل إرسال.
+        self.db = db
+        self._v176_block_cache: Dict[Tuple[int, str], Tuple[float, bool]] = {}
+        self.last_route_outcomes: Dict[str, Any] = {}
+        self.last_link_context: Dict[str, Any] = {}
         self.last_error: Optional[str] = None
         # v11.5: مستوى السلّم الفعلي لآخر إرسال ناجح (يقرؤه monitors للتوثيق)
         self.last_tier: Optional[str] = None
@@ -1137,6 +1164,94 @@ class AlertBot:
         # البوت (فحص استباقي قبل الإرسال أو 403 أثناء الإرسال) لإطلاق
         # الإصلاح الذاتي **حالياً** بدل انتظار دورة المراقبة (60s).
         self.on_membership_lost: Optional[Any] = None
+
+    # ══ v17.6 (المرحلة 3-أ): فحص الحظر الدائم من DB بجليزة 60 ثانية ══
+    # الذاكرة السلبية RAM القديمة (_TG_USER_BLOCKED) بقيّت كما هي — هذه
+    # طبقة قراءة إضافية من sender_route_health (فشلان متتاليان = 6 ساعات)
+    # فشل-آمنة بلا شبكة ولا استثناء.
+    async def _v176_is_route_blocked(self, sid: int, route: str) -> bool:
+        db = getattr(self, "db", None)
+        if db is None or not sid or int(sid) <= 0:
+            return False
+        try:
+            _key = (int(sid), str(route))
+        except Exception:
+            return False
+        now = time.time()
+        try:
+            c = self._v176_block_cache.get(_key)
+            if c and (now - c[0]) < 60.0:
+                return bool(c[1])
+        except Exception:
+            pass
+        blocked = False
+        try:
+            blocked = bool(await db.is_sender_route_blocked(int(sid), str(route)))
+        except Exception:
+            blocked = False
+        try:
+            self._v176_block_cache[_key] = (now, bool(blocked))
+            if len(self._v176_block_cache) > 4096:
+                self._v176_block_cache.clear()
+        except Exception:
+            pass
+        return blocked
+
+    def _v176_note_route_failure(self, built: Dict[str, Any], idx: int, desc: str) -> None:
+        """v17.6 (المرحلة 3-أ): سجّل رفض مرشّح مراسلة (BUTTON_USER_*) لمساره
+        الفعلي — يُكتب لاحقاً إلى sender_route_health بواسطة deliver_alert."""
+        try:
+            bk = built.get("button_kwargs") or {}
+            cands = list(bk.get("contact_candidates") or [])
+            route = _route_of_candidate(cands[idx]) if 0 <= idx < len(cands) else "user_id"
+            prev = dict(getattr(self, "last_route_outcomes", {}) or {})
+            failed = list(prev.get("failed") or [])
+            failed.append((route, _error_class_of(desc)))
+            self.last_route_outcomes = {
+                "sender_id": int(bk.get("sender_id") or 0),
+                "ok": str(prev.get("ok") or ""),
+                "failed": failed,
+            }
+        except Exception as _e:
+            logger.debug(f"v176 route failure note skipped: {type(_e).__name__}")
+
+    def _v176_capture_success_context(
+        self, built: Dict[str, Any], method: str, idx: int, url_fallback_used: bool
+    ) -> None:
+        """v17.6 (المرحلة 3-ب): نتيجة المسار الناجح + سياق الروابط الفعلي
+        (المستخدم للبناء) — يُكتب لاحقاً إلى alerts/alert_deliveries."""
+        try:
+            bk = built.get("button_kwargs") or {}
+            cands = list(bk.get("contact_candidates") or [])
+            if method == "username":
+                route = "username"
+            elif method == "mention_button":
+                route = _route_of_candidate(cands[idx]) if 0 <= idx < len(cands) else "callback"
+            else:
+                route = ""
+            prev = dict(getattr(self, "last_route_outcomes", {}) or {})
+            self.last_route_outcomes = {
+                "sender_id": int(bk.get("sender_id") or 0),
+                "ok": route,
+                "failed": list(prev.get("failed") or []),
+            }
+            ml = str(bk.get("msg_link") or "").strip() or None
+            mlk = ""
+            if ml:
+                p = _mc_parse_tme_link(ml) or {}
+                mlk = (str(p.get("kind") or "none") + ("_topic" if p.get("topic") else "")) or "none"
+            self.last_link_context = {
+                "contact_candidates": cands,
+                "contact_route": route or "none",
+                "msg_link": ml,
+                "msg_link_kind": mlk or "none",
+                "msg_link_fallback": bk.get("group_url_fallback") or None,
+                "group_link_fallback": bk.get("group_url_fallback") or None,
+                "link_used": ("fallback" if url_fallback_used else ("primary" if ml else "none")),
+                "sender_type": str(bk.get("sender_type") or ""),
+            }
+        except Exception as _e:
+            logger.debug(f"v176 success context capture skipped: {type(_e).__name__}")
 
     async def _get_session(self) -> Any:
         """جلسة مشتركة معاد استخدامها (F-24) — يُعاد إنشاؤها إن أُغلقت.
@@ -1512,6 +1627,9 @@ class AlertBot:
         # v17.5 (مواصفة §5.6): إعادة ضبط اللوحة المسلّمة لكل استدعاء —
         # نفس منطق F-08 (لا قيمة قديمة من تنبيه سابق).
         self.last_delivered_keyboard = None
+        # v17.6 (المرحلة 3): إعادة ضبط تتبّع نتيجة المسار وسياق الروابط لكل إرسال
+        self.last_route_outcomes = {}
+        self.last_link_context = {}
         # ══ v15.0: فحص عضوية استباقي قبل الإرسال ══
         # (طلب المالك: الأزرار فعّالة لكل تنبيه) — يكتشف فقدان العضوية
         # قبل أول تنبيه فاشل، ويطلق الإصلاح الفوري حالاً. TTL-driven:
@@ -1641,7 +1759,14 @@ class AlertBot:
             _psid = int((built.get("button_kwargs") or {}).get("sender_id") or 0)
         except Exception:
             _psid = 0
-        _preheal = bool(_psid and _tg_user_is_blocked(_psid))
+        _preheal = bool(
+            _psid
+            and (
+                _tg_user_is_blocked(_psid)
+                # v17.6: الحظر الدائم من DB (sender_route_health) — جليزة 60s
+                or await self._v176_is_route_blocked(_psid, "user_id")
+            )
+        )
         if _preheal:
             sender_dropped = True
             _ph_url = str(built.get("msg_link") or "").strip()
@@ -1719,6 +1844,8 @@ class AlertBot:
                 if self.membership_ok is not True:
                     self._note_membership(True, "verified_by_send", "")
                 self.last_tier = ("T3" if buttons_dropped else "T2" if sender_dropped else "T1")
+                # v17.6: نتيجة المسار الفعلي + سياق الروابط (تكتبها deliver_alert)
+                self._v176_capture_success_context(built, method, _contact_idx, _url_fallback_used)
                 _emit_alert_log(
                     built, method,
                     sender_dropped=sender_dropped,
@@ -1758,6 +1885,8 @@ class AlertBot:
                 _cands = list(((built.get("button_kwargs") or {}).get("contact_candidates")) or [])
                 _next_idx = int(_contact_idx) + 1
                 if _next_idx < len(_cands):
+                    # v17.6: سجّل رفض المرشّح الحالي لمساره الفعلي
+                    self._v176_note_route_failure(built, _contact_idx, desc)
                     # المرشّح التالي (سلّم contact_candidates — المصدر الوحيد)
                     _contact_idx = _next_idx
                     payload = self._build_payload(
@@ -1772,6 +1901,8 @@ class AlertBot:
                     )
                     continue
                 sender_dropped = True
+                # v17.6: سجّل رفض آخر مرشّح لمساره الفعلي
+                self._v176_note_route_failure(built, _contact_idx, desc)
                 # v11.7.1 (إصلاح 3): علّم الذاكرة السلبية — التنبيه التالي
                 # لنفس المرسل يبدأ من رابط الرسالة المصدر (pre-heal).
                 try:
@@ -1925,6 +2056,8 @@ class AlertBot:
                         )
                         # v11.5: العميل الحي = T5 (سلّم فشل Bot API كامل)
                         self.last_tier = "T5"
+                        # v17.6: نتيجة المسار الفعلي + سياق الروابط (تكتبها deliver_alert)
+                        self._v176_capture_success_context(built, method, _contact_idx, _url_fallback_used)
                         _emit_alert_log(built, method, via_client=True)
                         return True, method, ""
                 except Exception as _cl_err:

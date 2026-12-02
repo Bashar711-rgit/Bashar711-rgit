@@ -533,6 +533,9 @@ class EnhancedTelegramBot:
             chat_id=getattr(CFG, "TARGET_GROUP_ID", 0),
             timeout=getattr(CFG, "ALERT_BOT_TIMEOUT", 12.0),
             max_retries=getattr(CFG, "ALERT_BOT_MAX_RETRIES", 3),
+            # v17.6 (المرحلة 3-أ): db للحظر الدائم من sender_route_health
+            # (فحص بجليزة 60 ثانية داخل AlertBot.send — بلا تغيير واجهة).
+            db=self.db,
         )
         # v11.0: عميل بوت التنبيهات الحي (alert_ui.AlertBotClient) —
         # يستقبل CallbackQuery فعلياً ويعمل طبقة إرسال احتياطية بالأزرار.
@@ -2030,6 +2033,36 @@ class EnhancedTelegramBot:
                 except asyncio.CancelledError:
                     break
 
+    async def _v176_prune_loop(self) -> None:
+        """v17.6 (المرحلة 3-د): صيانة يومية لطبقة «الوصول للمرسل وللرسالة».
+
+        كل 24 ساعة: prune_link_access_v176 — حذف صفوف sender_route_health
+        القديمة غير المحظورة حالياً (>30 يوماً). فشل-آمن بالكامل: أي خطأ
+        لا يؤثر على الخدمة، والمهمة تستمر للدورة التالية.
+        """
+        try:
+            while self.is_running:
+                try:
+                    await asyncio.sleep(86400)
+                    if not self.is_running:
+                        break
+                    try:
+                        pruned = await self.db.prune_link_access_v176()
+                        if pruned:
+                            logger.info(f"v17.6 link-access prune: {pruned} stale route rows removed")
+                    except Exception as e:
+                        logger.debug(f"v17.6 prune skipped: {type(e).__name__}")
+                except asyncio.CancelledError:
+                    break
+                except Exception as e:
+                    logger.debug(f"v17.6 prune loop error: {e}")
+                    try:
+                        await asyncio.sleep(300)
+                    except asyncio.CancelledError:
+                        break
+        except asyncio.CancelledError:
+            pass
+
     async def _digest_loop(self) -> None:
         """v10.0 Precision: التقرير اليومي للإدارة.
 
@@ -3066,6 +3099,9 @@ class EnhancedTelegramBot:
         # v10.0 Precision: التقرير اليومي للإدارة
         if getattr(CFG, "DIGEST_ENABLED", True):
             self._digest_task = self._track_task(self._digest_loop(), "daily_digest")
+        # v17.6 (المرحلة 3-د): صيانة يومية لطبقة الوصول — حذف صفوف
+        # sender_route_health القديمة غير المحظورة (أكبر من 30 يوماً).
+        self._v176_prune_task = self._track_task(self._v176_prune_loop(), "v176_link_access_prune")
         self._health_task = self._track_task(self._health_check_loop(), "health")
         self._memory_task = self._track_task(self._memory_monitor_loop(), "memory")
         self._main_client_watchdog_task = self._track_task(
