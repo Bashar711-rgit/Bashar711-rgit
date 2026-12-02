@@ -1200,6 +1200,12 @@ class EnhancedAccountMonitor:
         self._media_tasks: Set[asyncio.Task] = set()
         self._media_task_lock = asyncio.Lock()
         self._user_buttons_kb_rejected: bool = False
+        # v17.6: مثبّتات مرصد «الوصول للمرسل وللرسالة» — كتابة facts فقط،
+        # خارج المسار الحرج وفشل-آمن: بروفايل المحادثة/العضوية كل 6 ساعات،
+        # وموضوع المنتدى عند أول ظهور لكل (chat_id, topic_id).
+        self._v176_obs_lock = asyncio.Lock()
+        self._v176_chat_ts: Dict[int, float] = {}
+        self._v176_topic_seen: Set[Tuple[int, int]] = set()
 
     def set_bot(self, bot: Any) -> None: self._bot_ref = bot
 
@@ -1646,6 +1652,15 @@ class EnhancedAccountMonitor:
                     except Exception as ins_err:
                         logger.debug(f"input_sender capture [{self.account['name']}]: {type(ins_err).__name__}")
                 event_data = await self._event_to_dict(event)
+                # ══ v17.6: مرصد «الوصول للمرسل وللرسالة» — spawn_bg خارج
+                # المسار الحرج: بروفايل المحادثة (أول رسالة ثم ≤6 ساعات)،
+                # موضوع المنتدى عند أول ظهور، عضوية الحساب، تفاصيل
+                # access_hash للمرسل. فشل-آمن بالكامل — لا يؤثر على
+                # الالتقاط ولا على التنبيه إطلاقاً.
+                spawn_bg(
+                    self._v176_chat_observability(event, event_data),
+                    name=f"v176_obs_{self.account['name']}_{event_data.get('message_id')}",
+                )
                 # ══ v15.4.1: بوابة الندرة عند لحظة الوصول — القديم لا يدخل
                 # الطابور أصلاً (بلا صف DB ولا إخلاء ولا هدر عمال). فيض
                 # catch_up يحذف هنا بتكلفة صفر بدل تشبع الطابور. ما وصل
@@ -2195,6 +2210,116 @@ class EnhancedAccountMonitor:
                 return cap_text
         return None
 
+    # ═════════════════════════════════════════════════════════════════
+    # v17.6: مرصد «الوصول للمرسل وللرسالة» — كتابة facts حصراً
+    # ═════════════════════════════════════════════════════════════════
+    # كل استدعاء هنا fail-safe مستقل: فشله لا يوقف الالتقاط ولا التنبيه
+    # ولا يغيّر أي قرار — يملأ فقط sender_usernames/sender_access_detail/
+    # chat_profiles/chat_topics/chat_access/sender_route_health (المصدر:
+    # DATA_DICTIONARY_v17_6.md §5 نقاط الربط).
+    _V176_OBS_INTERVAL_S: float = 6 * 3600.0  # أول رسالة ثم ≤6 ساعات
+
+    async def _v176_chat_observability(self, event: Any, data: Dict[str, Any]) -> None:
+        chat_id = 0
+        try:
+            chat_id = int(data.get("chat_id") or 0)
+            if not chat_id or not self.db:
+                return
+            now = time.time()
+            async with self._v176_obs_lock:
+                _chat_due = (now - self._v176_chat_ts.get(chat_id, 0.0)) >= self._V176_OBS_INTERVAL_S
+                _tid_raw = data.get("topic_id")
+                try:
+                    _tid = int(_tid_raw) if _tid_raw else 0
+                except Exception:
+                    _tid = 0
+                _topic_due = bool(_tid) and (chat_id, _tid) not in self._v176_topic_seen
+                if not _chat_due and not _topic_due:
+                    return
+                self._v176_chat_ts[chat_id] = now
+                if _topic_due:
+                    self._v176_topic_seen.add((chat_id, _tid))
+                    if len(self._v176_topic_seen) > 4096:
+                        self._v176_topic_seen.clear()  # ذاكرة RAM محدودة — إعادة تعلّم بلا ضجيج
+            # ── 1) بروفايل المحادثة من كيان Telethon (قيم الكيان فقط — لا تخمين) ──
+            if _chat_due:
+                chat = getattr(event, "chat", None)
+                if chat is not None:
+                    try:
+                        _usernames = None
+                        _raw_un = getattr(chat, "usernames", None)
+                        if _raw_un:
+                            try:
+                                _usernames = [
+                                    getattr(u, "username", None) or str(u) for u in _raw_un
+                                    if getattr(u, "username", None) or str(u)
+                                ] or None
+                            except Exception:
+                                _usernames = None
+                        await self.db.upsert_chat_profile(
+                            chat_id,
+                            title=getattr(chat, "title", None),
+                            username=getattr(chat, "username", None),
+                            usernames=_usernames,
+                            is_megagroup=getattr(chat, "megagroup", None),
+                            is_broadcast=getattr(chat, "broadcast", None),
+                            is_forum=getattr(chat, "forum", None),
+                            is_gigagroup=getattr(chat, "gigagroup", None),
+                            join_request=getattr(chat, "join_request", None),
+                            # linked_chat_id/member_count غير متوفرين على الكيان
+                            # (ChannelFull حصراً) — None ولا تخمين.
+                            linked_chat_id=None,
+                            member_count=None,
+                            source_account=str(self.account.get("name") or ""),
+                        )
+                    except Exception as _prof_err:
+                        logger.debug(f"v176 chat_profile skipped [{self.account['name']}]: {type(_prof_err).__name__}")
+                # ── 2) عضوية الحساب عند الرصد — رسالة حية تعني قارئ عضو ──
+                try:
+                    await self.db.record_chat_access(
+                        chat_id,
+                        str(self.account.get("name") or ""),
+                        access_hash=data.get("chat_access_hash"),
+                        role=None,  # لا يُعرف admin/member من NewMessage — لا تخمين
+                        is_member=True,
+                        can_read=True,
+                        verified=True,
+                    )
+                except Exception as _acc_err:
+                    logger.debug(f"v176 chat_access skipped [{self.account['name']}]: {type(_acc_err).__name__}")
+            # ── 3) موضوع المنتدى عند أول ظهور + topic_id في group_messages ──
+            if _topic_due:
+                try:
+                    await self.db.upsert_chat_topic(chat_id, _tid)
+                except Exception as _tp_err:
+                    logger.debug(f"v176 chat_topic skipped [{self.account['name']}]: {type(_tp_err).__name__}")
+                try:
+                    await self.db.set_group_message_link_context(
+                        chat_id, int(data.get("message_id") or 0) or None, topic_id=_tid,
+                    )
+                except Exception as _gm_err:
+                    logger.debug(f"v176 group_msg_topic skipped [{self.account['name']}]: {type(_gm_err).__name__}")
+            # ── 4) تفاصيل access_hash للمرسل المُحلول عبر Telethon (is_min/is_contact) ──
+            sender = getattr(event, "sender", None)
+            sid = int(data.get("sender_id") or 0)
+            _ah = data.get("sender_access_hash")
+            if sender is not None and sid > 0 and isinstance(_ah, int) and _ah != 0:
+                try:
+                    await self.db.record_sender_access_detail(
+                        sid,
+                        str(self.account.get("name") or ""),
+                        access_hash=int(_ah),
+                        is_min=bool(getattr(sender, "min", False)) if getattr(sender, "min", None) is not None else None,
+                        is_contact=bool(getattr(sender, "contact", False)) if getattr(sender, "contact", None) is not None else None,
+                        is_mutual_contact=bool(getattr(sender, "mutual_contact", False)) if getattr(sender, "mutual_contact", None) is not None else None,
+                        seen_in_chat_id=chat_id,
+                        verified=True,
+                    )
+                except Exception as _sad_err:
+                    logger.debug(f"v176 sender_access_detail skipped [{self.account['name']}]: {type(_sad_err).__name__}")
+        except Exception as _obs_err:
+            logger.debug(f"v176 observability skipped [{self.account['name']}]: {type(_obs_err).__name__}")
+
     def _start_session_rotation(self):
         if self._session_rotate_task and not self._session_rotate_task.done(): return
         self._session_rotate_task = asyncio.create_task(self._session_rotate_loop())
@@ -2654,16 +2779,65 @@ class EnhancedAccountMonitor:
             }
             if CFG.SENDER_INTEL_ENABLED:
                 contact.update(_sender_meta_to_contact(data))
+            # ══ v17.6 (مواصفة المرحلة 1-ب): هوية المرسل النهائية ──
+            # user|bot|deleted من السمات الصريحة؛ المرسل الخفي: كيانه
+            # المحادثة نفسها (sender_chat_id == chat_id) = anonymous_admin،
+            # وإن اختلف = channel (منشور قناة داخل المحادثة). الـhook في
+            # upsert_sender_contact يعبّئ sender_contacts/sender_usernames
+            # تلقائياً — القيم غير المتاحة تبقى None ولا تخمين.
+            try:
+                _st_raw = str(data.get("sender_type") or "").strip().lower()
+                _ctype = _st_raw if _st_raw in ("user", "channel") else ""
+                if data.get("sender_is_deleted"):
+                    _ctype = "deleted"
+                elif data.get("sender_is_bot"):
+                    _ctype = "bot"
+                elif _st_raw in ("channel", "none") or (
+                    not _ctype and sender_id and int(sender_id) == int(data.get("chat_id") or 0)
+                ):
+                    _sid_c = int(sender_id or 0)
+                    _ctype = (
+                        "anonymous_admin"
+                        if _sid_c and _sid_c == int(data.get("chat_id") or 0)
+                        else "channel"
+                    )
+                    if _sid_c:
+                        contact["sender_chat_id"] = _sid_c
+                if _ctype:
+                    contact["sender_type"] = _ctype
+            except Exception as _st_err:
+                logger.debug(f"v176 sender_type classify skipped [{self.account['name']}]: {type(_st_err).__name__}")
             await self.db.upsert_sender_contact(contact)
         except Exception as e: logger.warning(f"upsert_sender_contact failed [{self.account['name']}]: {e}")
         try:
             _sa_hash = data.get("sender_access_hash")
             if sender_id and isinstance(_sa_hash, int) and _sa_hash != 0:
+                _sa_account = data.get("owner_account") or data.get("account_name", self.account["name"])
                 await self.db.upsert_sender_access(
                     int(sender_id),
-                    data.get("owner_account") or data.get("account_name", self.account["name"]),
+                    _sa_account,
                     int(_sa_hash),
                 )
+                # ══ v17.6 (المرحلة 1-أ): بالتوازي مع upsert_sender_access
+                # القائم (يبقى كما هو) — التفاصيل: is_min/is_contact/
+                # is_mutual_contact من السمات المسطحة عند توفرها، None
+                # غير ذلك. fail-safe مستقل — لا يؤثر على التنبيه.
+                try:
+                    await self.db.record_sender_access_detail(
+                        int(sender_id),
+                        str(_sa_account),
+                        access_hash=int(_sa_hash),
+                        is_min=(bool(data.get("sender_is_min"))
+                                if data.get("sender_is_min") is not None else None),
+                        is_contact=(bool(data.get("sender_is_contact"))
+                                    if data.get("sender_is_contact") is not None else None),
+                        is_mutual_contact=(bool(data.get("sender_is_mutual_contact"))
+                                           if data.get("sender_is_mutual_contact") is not None else None),
+                        seen_in_chat_id=int(data.get("chat_id") or 0) or None,
+                        verified=True,
+                    )
+                except Exception as _sad_err:
+                    logger.debug(f"v176 sender_access_detail skipped [{self.account['name']}]: {type(_sad_err).__name__}")
         except Exception as e:
             logger.debug(f"upsert_sender_access failed [{self.account['name']}]: {type(e).__name__}")
         processing_time = (time.perf_counter() - start_time) * 1000
