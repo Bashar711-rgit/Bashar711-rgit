@@ -1,3 +1,14 @@
+### التحقق الحي بعد النشر (مخرجات /health/full حقيقية — 2026-12-02)
+- الهبوط: main 883ce13 → 01a6e39 (+714bba4 مفاتيح مقاييس) — Render تلقائي؛ /health: {"status":"ok","database":"ok","db_healthy":true} بعد إقلاعين (الحالة degraded أثناء إعادة التشغيل عابرة واكتملت).
+- الإصدار الحي: restarts.version = 17.6.0؛ alert_delivery: enabled/available/membership_ok=True، outbox depth=0.
+- الترحيل: _migrate_link_access_v176 مستدعاة bare في connect() (لا بلع استثناء) — الخدمة حية بقاعدة سليمة = الترحيل تم بلا أخطاء قاتلة.
+- النافذة الحية (uptime ~48 دقيقة): **13 تنبيهًا حقيقيًا** — contact_button_success=13 / contact_button_failure=0، contact_user_id=13 (المقياس الموحد الجديد — كان غير محسوب قبل v17.6)، tier_T6=13، mtproto_first_delivered=13، t5_buttons_delivered=13، group_link_public=11 + group_link_private=2.
+- التسليم: alert_delivery last_24h = 430/430 = full_rate 100% — لا تنبيه ضائع؛ صفر BUTTON_*_INVALID جديدة (مؤشرا الفشل صفر عبر النافذة).
+- تغطية «مراسلة»: قبل = 100% تسليم (إيصالات v17.5: 433/433) مع route user_id غير مرئي في المقاييس؛ بعد = 13/13 نجاح مرئي بالقيم الجديدة (contact_user_id/T6) — لا انخفاض، والقياس اكتمل.
+- شروط التراجع: لم يتحقق أي منها (/health ok مستمر، لا أخطاء إرسال جديدة، التغطية بلا انخفاض) — لا revert.
+
+---
+
 ## 2026-12-02 — v17.6 — طبقة «الوصول للمرسل وللرسالة» (link-access) — علاج الزرين من جذورهما
 
 ### جوهر التغيير (حزمة المالك المرفقة — مُعتمدة أساسًا ثم عُلّقت على المسارات)
