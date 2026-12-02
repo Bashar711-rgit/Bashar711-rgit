@@ -2360,6 +2360,7 @@ class EnhancedAccountMonitor:
             from sender_resolver import sender_intel as _si_rt
 
             _acc = str(self.account.get("name") or "")
+            _contact_metric("realtime_resolve_runs")
 
             async def _db_lookup():
                 try:
@@ -2392,6 +2393,7 @@ class EnhancedAccountMonitor:
             if entity is None or bool(getattr(entity, "min", False)):
                 # كيان min — لا يوزرنيم موثوق منه (لا تخمين)
                 return
+            _contact_metric("realtime_resolve_found")
             _method = str(getattr(result, "method", "") or "")
             _unames: List[str] = []
             _u0 = str(getattr(entity, "username", None) or "").strip().lstrip("@")
@@ -2406,6 +2408,9 @@ class EnhancedAccountMonitor:
                 pass
             _ah = getattr(entity, "access_hash", None)
             _valid = [u for u in _unames if _la_is_valid_username(u)]
+            if _valid:
+                _contact_metric("realtime_resolve_usernames", len(_valid))
+                _contact_metric("realtime_resolve_username_btn")
             # ── الكتابة اللحظية في DB (فشل-آمن مستقل) ──
             try:
                 await self.db.upsert_sender_contact({

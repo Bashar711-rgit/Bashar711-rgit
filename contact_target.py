@@ -222,6 +222,11 @@ _METRIC_KEYS = (
     # ══ v16.4.0: ضمان الزرين — MTProto أولاً لمرسل بلا username ══
     "mtproto_first_delivered",      # تنبيهات T6 — الزران معاً بلا فشل Bot API
     "tier_T6",                      # عداد سلّم T6 (MTProto أولاً)
+    # ══ v17.7: الخوارزمية اللحظية للهوية (طلب المالك) ══
+    "realtime_resolve_runs",        # مرات تشغيل الحل اللحظي قبل بناء الأزرار
+    "realtime_resolve_found",       # مرات العثور على مرسل كامل (غير min)
+    "realtime_resolve_usernames",   # مجموع اليوزرات النشطة الصالحة المستخرجة لحظياً
+    "realtime_resolve_username_btn", # تنبيهات صار زر «مراسلة» فيها t.me بفضل الحل اللحظي
 )
 
 
