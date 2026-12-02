@@ -3229,6 +3229,28 @@ class EnhancedAccountMonitor:
         chat_id = data["chat_id"]; message_id = data["message_id"]; sender_id = data["sender_id"]
         sender_username = data.get("sender_username"); sender_first_name = data.get("sender_first_name")
         sender_last_name = data.get("sender_last_name"); sender_access_hash = data.get("sender_access_hash")
+
+        # ══ v17.6 (المرحلة 2): حقائق الوصول قبل بناء الأزرار — فشل-آمن ══
+        # يقرأ ما تعلّمه مرصد المرحلة 1 (sender_usernames/sender_route_health/
+        # chat_profiles/chat_topics): سلّم المسارات الصالحة والمحظورة،
+        # الأسماء النشطة، ويوزرنيم المحادثة المُحلول عند فشل الحل الحي.
+        # غياب facts = السلوك القديم حرفياً — لا يؤثر على الإرسال إطلاقاً.
+        try:
+            _cf = await self.db.get_contact_facts(int(sender_id or 0))
+            if isinstance(_cf, dict):
+                data["_v176_contact_facts"] = _cf
+        except Exception as _cf_err:
+            logger.debug(f"v176 contact_facts skipped [{self.account['name']}]: {type(_cf_err).__name__}")
+        try:
+            _lf = await self.db.get_message_link_facts(
+                int(chat_id or 0),
+                topic_id=data.get("topic_id"),
+                message_id=int(message_id or 0) or None,
+            )
+            if isinstance(_lf, dict):
+                data["_v176_link_facts"] = _lf
+        except Exception as _lf_err:
+            logger.debug(f"v176 link_facts skipped [{self.account['name']}]: {type(_lf_err).__name__}")
         chat_access_hash = data.get("chat_access_hash"); chat_username = data.get("chat_username")
         display_name = f"{sender_first_name or ''} {sender_last_name or ''}".strip()
         send_clients = await self._resolve_send_clients(data)

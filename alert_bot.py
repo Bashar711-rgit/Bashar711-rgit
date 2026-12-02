@@ -326,13 +326,16 @@ def build_message_link(data: Dict[str, Any], chat_username: Optional[str] = None
     (المصدر الوحيد): عام → t.me/{u}/{id}؛ خاص -100 → t.me/c/{inner}/{id}؛
     topics → t.me/{u}/{topic}/{id} و t.me/c/{inner}/{topic}/{id} — والموضوع
     العام General (1) لا يُضاف. اليوزرنيم يُقبَل فقط بشكله الصالح، وmsg_id
-    غير الصالح/القروب القديم → None (لا روابط ميتة)."""
+    غير الصالح/القروب القديم → None (لا روابط ميتة).
+    v17.6: حقائق DB (data["_v176_link_facts"]) تعوّض غياب اليوزرنيم —
+    وبلا msg_id صالح يعيد جذر القروب (root) بدل None."""
     primary, _fb = _mc_build_group_urls(
         {"chat_username": chat_username if chat_username is not None
          else (data or {}).get("chat_username"),
          "topic_id": (data or {}).get("topic_id")},
         (data or {}).get("chat_id"),
         {"message_id": (data or {}).get("message_id")},
+        link_facts=(data or {}).get("_v176_link_facts"),
     )
     return primary
 
@@ -341,13 +344,33 @@ def build_group_link(data: Dict[str, Any], chat_username: Optional[str] = None,
                      invite_link: Optional[str] = None) -> Optional[str]:
     """رابط جذر المجموعة — v17.0.0: غلاف على message_context.build_group_root_url
     (المصدر الوحيد). للسجلات/اللوج فقط — ليس وجهة زر «جروب» بعد v17
-    (الزر يقود الرسالة داخل القروب حصراً — مواصفة الخطوة 3)."""
-    return _mc_build_group_root_url(
+    (الزر يقود الرسالة داخل القروب حصراً — مواصفة الخطوة 3).
+    v17.6: اليوزرنيم المُحلول من DB (حقائق _v176_link_facts) يُستخدم عند
+    غياب اليوزرنيم الحي — نفس سلّم resolve_chat_username."""
+    _facts = (data or {}).get("_v176_link_facts") if isinstance(data, dict) else None
+    _resolved = None
+    try:
+        if isinstance(_facts, dict) and _facts.get("username"):
+            _resolved = _facts["username"]
+    except Exception:
+        _resolved = None
+    _built = _mc_build_group_root_url(
         {"chat_username": chat_username if chat_username is not None
          else (data or {}).get("chat_username")},
         (data or {}).get("chat_id"),
         invite_link,
     )
+    if _built:
+        return _built
+    if _resolved:
+        # تعويض DB — نفس بوابة الشكل (يوزرنيم صالح فقط عبر البناء المركزي)
+        _r2 = _mc_build_group_root_url(
+            {"chat_username": _resolved},
+            (data or {}).get("chat_id"),
+            invite_link,
+        )
+        return _r2
+    return None
 
 
 def build_alert_buttons(
@@ -949,6 +972,10 @@ def build_alert_html(
              "topic_id": data.get("topic_id")},
             data.get("chat_id"),
             {"message_id": data.get("message_id")},
+            # v17.6: حقائق DB تعوّض فشل الحل الحي/غياب اليوزرنيم
+            # (resolve_chat_username عبر get_message_link_facts)، وبلا
+            # msg_id صالح → جذر القروب (root) بدل حذف الزر.
+            link_facts=data.get("_v176_link_facts"),
         )
         link = _primary or ""
     fb_link = _mc_fallback_for_link(link) if link else None
@@ -1002,10 +1029,23 @@ def build_alert_html(
                 _cand_usernames.append(_cn)
     except Exception:
         pass
+    _facts_v176: Dict[str, Any] = {}
+    try:
+        _rf = data.get("_v176_contact_facts")
+        if isinstance(_rf, dict):
+            _facts_v176 = _rf
+    except Exception:
+        _facts_v176 = {}
     contact_candidates_v17 = _mc_contact_candidates(
         sender_id, _cand_usernames,
         bool(data.get("sender_is_deleted")),
         sender_type=str(target.sender_type or data.get("sender_type") or ""),
+        # v17.6: سلّم المسارات من حقائق DB — المسارات المحظورة مستبعدة،
+        # والأسماء النشطة الصالحة (الأساسي أولاً) تُدمج أولاً. غياب facts
+        # = السلوك القديم حرفياً (بلا تغيير).
+        route_order=_facts_v176.get("route_order"),
+        blocked_routes=_facts_v176.get("blocked_routes"),
+        facts_usernames=_facts_v176.get("usernames"),
     )
 
     button_kwargs: Dict[str, Any] = {

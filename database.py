@@ -3445,6 +3445,33 @@ class EnhancedDatabase(LinkAccessMixin):
                 out["username"] = contact.get("username")
                 out["access_hash"] = contact.get("access_hash")
                 out["first_name"] = contact.get("first_name")
+            # ══ v17.6 (المرحلة 3-هـ): عند غياب اليوزرنيم لا نكتفي بـ
+            # sender_contacts.username — نقرأ حقائق get_contact_facts
+            # (sender_usernames النشطة الصالحة — الأساسي أولاً) ثم سلّم
+            # resolve_sender_username. درجة الثقة low لا تُعتمد كحقيقة
+            # (لا إرسال إلى اسم قديم غير مؤكد). فشل-آمن — بلا تغيير في
+            # الواجهة ولا في الحقول الأخرى.
+            if not out.get("username"):
+                try:
+                    _sid0 = int(row["sender_id"] or 0)
+                except Exception:
+                    _sid0 = 0
+                if _sid0 > 0:
+                    try:
+                        _facts = await self.get_contact_facts(_sid0)
+                        _names = (_facts or {}).get("usernames") or []
+                        if _names:
+                            out["username"] = str(_names[0])
+                    except Exception:
+                        pass
+                    if not out.get("username"):
+                        try:
+                            _res = await self.resolve_sender_username(_sid0)
+                            if _res and _res.get("username") \
+                                    and _res.get("confidence") in ("high", "medium"):
+                                out["username"] = str(_res["username"])
+                        except Exception:
+                            pass
             return out
         except Exception:
             return None
