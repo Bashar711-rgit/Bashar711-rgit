@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -418,7 +419,7 @@ class TestFrozenBuilderIntegration:
                 "group_link": "https://t.me/mygroup", "msg_link": "https://t.me/mygroup/789"}
         alert, buttons = monitor._build_alert(sender, chat, "واجب", "نص التنبيه", {"msg_hash": "h1"})
         # v17.4: النص الأصلي حرفياً — بلا أي إضافات
-        assert alert == "نص التنبيه"
+        assert _strip_rtl(alert) == "نص التنبيه"
         assert '💬' not in alert and '<blockquote>' not in alert
         assert '👤' not in alert and "ahmed_99" not in alert
         assert 'https://t.me/mygroup/789' not in alert  # الرابط في الزر حصراً
@@ -437,7 +438,7 @@ class TestFrozenBuilderIntegration:
                 "group_link": "https://t.me/c/1234567890", "msg_link": "https://t.me/c/1234567890/456"}
         alert, buttons = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h2"})
         # v17.4: النص الأصلي حرفياً + زر «مراسلة» باليوزرنيم المستعاد
-        assert alert == "نص"
+        assert _strip_rtl(alert) == "نص"
         assert buttons == [[
             {"text": "عرض الرسالة", "url": "https://t.me/c/1234567890/456"},
             {"text": "مراسلة", "url": "https://t.me/recovered_user"},
@@ -544,7 +545,7 @@ class TestSpecScenarios:
             # البنّاء المتجمّد يحافظ على سلوكه: بلا username وبلا hash → زر tg://user
             sender = {"id": 777000111, "display": "خالد", "username": None, "access_hash": None}
             alert, buttons = monitor._build_alert(sender, chat, "ك", "ن", {"msg_hash": "h3"})
-            assert alert == "ن"  # v17.4: النص الأصلي حرفياً
+            assert _strip_rtl(alert) == "ن"  # v17.4: النص الأصلي حرفياً
             assert "tg://user?id=777000111" in [b["url"] for row in buttons for b in row]
         finally:
             _restore()
@@ -830,7 +831,7 @@ class TestHardenSenderAnchor:
                 "username": None, "group_link": "https://t.me/c/1234567890",
                 "msg_link": "https://t.me/c/1234567890/456"}
         alert, buttons = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h3"})
-        assert alert == "نص"                                  # v17.4: النص الأصلي حرفياً
+        assert _strip_rtl(alert) == "نص"                                  # v17.4: النص الأصلي حرفياً
         hardened = harden_sender_anchor(alert, 777000111, chat["msg_link"])
         assert hardened == alert  # بلا مرساة → جراحة نصية عدي التأثير
         # الوصول للمرسل عبر زر «مراسلة» tg://user?id (الخلفية)

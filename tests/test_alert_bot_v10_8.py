@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -97,7 +98,7 @@ class TestBuildAlertHtml:
         )
         assert built["contact_method"] == "username"
         # v17.4 (القالب الأدنى): النص = النص الأصلي حرفياً
-        assert built["text"] == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
+        assert _strip_rtl(built["text"]) == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
         assert "👤" not in built["text"]
         assert "نص الرساله :" not in built["text"]
         assert "💬" not in built["text"]
@@ -115,7 +116,7 @@ class TestBuildAlertHtml:
         built = build_alert_html(_data(), msg_link=None, group_link=None)
         assert built["contact_method"] == "mention_button"
         # v17.4: النص الأصلي حرفياً — بلا مرساة ولا لاحقة @
-        assert built["text"] == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
+        assert _strip_rtl(built["text"]) == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
         assert "— @" not in built["text"]
         # _data() لديه chat_id=-100111222333 وmessage_id=4242 → روابط خاصة صالحة
         assert built["buttons"] == [[
@@ -148,7 +149,7 @@ class TestBuildAlertHtml:
         # v17.4: بلا رابط ظاهر ولا تسميات — النص الأصلي حرفياً
         assert "رابط الرساله :" not in built["text"]
         assert "\nنص الرساله :\n" not in built["text"]
-        assert built["text"] == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
+        assert _strip_rtl(built["text"]) == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
         assert "<blockquote>" not in built["text"]
 
     def test_view_button_falls_back_to_group_root(self):
@@ -174,7 +175,7 @@ class TestBuildAlertHtml:
         """v17.4: النص الأصلي كاملاً = التنبيه — لا truncate(400)."""
         long_text = "ع" * 600
         built = build_alert_html(_data(text=long_text))
-        assert built["text"] == long_text
+        assert _strip_rtl(built["text"]) == long_text
         esc = build_alert_html(_data(text="<b>خط & إهمال</b>"))
         assert "&lt;b&gt;خط &amp; إهمال&lt;/b&gt;" in esc["text"]
         # وسوم المستخدم تظهر نصاً عادياً — لا تُفسد بنية التنبيه
@@ -191,7 +192,7 @@ class TestBuildAlertHtml:
         """v17.4: الاسم لا يُعرض في النص إطلاقاً — الحماية من وسوم الاسم
         أصبحت غير لازمة، والنص الأصلي حرفياً."""
         built = build_alert_html(_data(sender_first_name="<سك>rip", sender_last_name=None))
-        assert built["text"] == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
+        assert _strip_rtl(built["text"]) == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
         assert "<سك>rip" not in built["text"]
         # v17.2: تسمية الزر «مراسلة» ثابتة — لا تعتمد على اسم المرسل الظاهر
         assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in _row_of(built)
@@ -215,7 +216,7 @@ class TestBuildAlertHtml:
         built = build_alert_html(_data(), {"rule_tag": "قاعدة تجريبية"})
         assert "🏷" not in built["text"]
         assert "قاعدة تجريبية" not in built["text"]
-        assert built["text"] == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
+        assert _strip_rtl(built["text"]) == escape_alert_body("عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
 
     def test_no_rule_tag_by_default(self):
         built = build_alert_html(_data(), {"rule_tag": None})
@@ -225,7 +226,7 @@ class TestBuildAlertHtml:
         """v17.4: بيانات ناقصة → النص = وصف الوسائط الصادق (بلا تنبيه فارغ
         مرفوض من تيليجرام) وبلا تسميات."""
         built = build_alert_html({"sender_id": "x", "chat_id": None, "message_id": None, "text": None})
-        assert built["text"] == MEDIA_ONLY_PLACEHOLDER
+        assert _strip_rtl(built["text"]) == MEDIA_ONLY_PLACEHOLDER
         assert "رابط الرساله :" not in built["text"]
         assert "👤" not in built["text"]
         # لا مرسل ولا روابط → كل الأزرار تُحذف بصدق (لا أزرار معطلة)
@@ -390,7 +391,7 @@ class TestAlertBotSend:
              "url": f"tg://openmessage?user_id={SENDER_ID}"},  # المرشّح التالي فوراً
         ]
         # v17.4: النص الأصلي حرفياً بعد الإعادة — بلا مرساة اسم (الهوية بالأزرار)
-        assert bot.calls[1]["payload"]["text"] == escape_alert_body(
+        assert _strip_rtl(bot.calls[1]["payload"]["text"]) == escape_alert_body(
             "عندي    مشروع حلو وعمل ممتاز من يبي يدخل خاص")
 
     @pytest.mark.asyncio
@@ -649,7 +650,7 @@ class TestMonitorIntegration:
         kb0 = (call.get("buttons") or [[]])[0]
         assert [b.get("text") for b in kb0] == ["عرض الرسالة", "مراسلة"]  # v17.2
         # القالب الموحد v17.4 (نفس نص مسار Bot API — النص الأصلي حرفياً)
-        assert call["text"] == escape_alert_body(_data()["text"])
+        assert _strip_rtl(call["text"]) == escape_alert_body(_data()["text"])
         assert "💬" not in call["text"]
         await db._flush()  # add_alert دفعي — الصف يظهر بعد flush
         row = await db._fetchone(

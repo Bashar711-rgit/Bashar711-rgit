@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 """اختبارات v12.1.0 — التزامن الصلب + محرك الفلترة الموحد + البطاقة المرجعية.
 
 التغطية:
@@ -254,10 +255,10 @@ class TestCardBothAnchorsLinked:
         """v17.4 (القالب الأدنى): بلا ترويسة اسم في النص إطلاقاً — الهوية
         في الخلفية (contact_method/Aزر «مراسلة») والنص أصلي حرفي."""
         built = self._build()
-        assert built["text"] == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert _strip_rtl(built["text"]) == "ابي اذاكار اللي يجبي مقالي وشو it232"
         assert "<a " not in built["text"]
         assert built["contact_method"] == "username"
-        contact = next(b for b in built["buttons"][0] if b["text"] == "مراسلة")
+        contact = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة")
         assert contact["url"] == "https://t.me/l8i18l"
 
     def test_plain_text_layout_v14_9_3(self):
@@ -265,7 +266,7 @@ class TestCardBothAnchorsLinked:
         built = self._build()
         import re
         plain = re.sub(r"<[^>]+>", "", built["text"])
-        assert plain == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert _strip_rtl(plain) == "ابي اذاكار اللي يجبي مقالي وشو it232"
         assert "👤" not in plain
         assert "نص الرساله :" not in plain
         assert "رابط الرساله :" not in plain
@@ -273,9 +274,9 @@ class TestCardBothAnchorsLinked:
     def test_no_username_keeps_plain_suffix(self):
         built = self._build(sender_username=None)
         # v17.4: بلا username → النص الأصلي حرفياً + زر tg://user?id
-        assert built["text"] == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert _strip_rtl(built["text"]) == "ابي اذاكار اللي يجبي مقالي وشو it232"
         assert "— @" not in built["text"]
-        contact = next(b for b in built["buttons"][0] if b["text"] == "مراسلة")
+        contact = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة")
         assert contact["url"] == f"tg://user?id=555000111"
 
     def test_linked_suffix_helper_rejects_bad_urls(self):
@@ -298,7 +299,7 @@ class TestCardBothAnchorsLinked:
             target,
         )
         assert pack["formatting_entities"] is None
-        assert pack["plain_text"] == "ابي اذاكار اللي يجبي مقالي وشو it232"
+        assert _strip_rtl(pack["plain_text"]) == "ابي اذاكار اللي يجبي مقالي وشو it232"
         assert pack["clickable"] is False
 
 

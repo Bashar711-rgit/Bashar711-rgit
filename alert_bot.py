@@ -215,6 +215,7 @@ from contact_target import (  # noqa: E402
     SENDER_ID_LABEL,
     ContactTarget,
     SENDER_LABEL,
+    apply_alert_rtl_layout as _apply_alert_rtl,  # v17.8: اتجاه RTL الموحد
     build_alert_entity_pack,
     build_username_suffix,
     build_username_suffix_linked,
@@ -754,6 +755,14 @@ def _emit_alert_log(
             f"group_link={group_link_state} "
             f"buttons={buttons_count}/2 reply_fix={reply_fix}"
         )
+        # ══ v17.8: حقل rtl_lines في اللوج الموحد — عدد الأسطر التي ثُبّت
+        # اتجاهها RLM في هذا التنبيه (0 = إنجليزي صرف). الحقل اختياري:
+        # المسارات التي تمرر built بلا rtl_lines (MTProto الاحتياطي) لا تضيفه.
+        try:
+            if built.get("rtl_lines") is not None:
+                line += f" rtl_lines={int(built.get('rtl_lines') or 0)}"
+        except Exception:
+            pass
         logger.info(line)
         return line
     except Exception:
@@ -993,7 +1002,15 @@ def build_alert_html(
     # والروابط)، مهرباً HTML فقط كي لا تُفسد وسوم المستخدم الشكل. الحاجز
     # الوحيد: حد تيليجرام 4096 للرسالة كلها (قص مع "…" وتحذير لوج).
     # v17.4: بلا نص (وسائط/فارغ) → وصف واضح صادق — لا تنبيه فارغ ولا تعطيل.
+    # ══ v17.8 (طلب المالك): اتجاه RTL الموحد — المعالج المركزي الوحيد
+    # (contact_target.apply_alert_rtl_layout) يثبّت اتجاه كل سطر عربي بمحرف
+    # RLM غير المرئي في بداية السطر حصراً — صفر تغيير في المحتوى الظاهر
+    # (الروابط/الأرقام/المعرفات بقيمها الحرفية)، والأسطر الإنجليزية كما هي.
+    # يُطبّق على النص الخام قبل التهراب (كشف أول-قوي على المحارف الأصلية)
+    # وقبل القص (تحسب المحارف المضافة في حد 4096 تلقائياً).
     raw_body = resolve_alert_body_text(data.get("text"), data.get("media_type"))
+    _rtl_stats: Dict[str, int] = {}
+    raw_body = _apply_alert_rtl(raw_body, stats_out=_rtl_stats)
 
     overhead = 16  # v17.4: لا ترويسة ولا تسميات — احتياط الطول فقط
     budget = max(TELEGRAM_MAX_TEXT_LEN - overhead, 256)
@@ -1069,6 +1086,9 @@ def build_alert_html(
         "contact_method": contact_method,
         "msg_link": link or None,
         "display": display,
+        # v17.8: عدد أسطر التنبيه التي ثُبّت اتجاهها RTL (لللوج الموحد) —
+        # 0 = معالج بلا أسطر عربية (إنجليزي صرف).
+        "rtl_lines": int(_rtl_stats.get("lines", 0)),
         # v17.2: الاسم النهائي المعتمد (الاسم + « — @username») — يُمرّر
         # لمسار MTProto الاحتياطي (build_alert_entity_pack) لتوحيد الترويسة.
         "header_name": header_name,

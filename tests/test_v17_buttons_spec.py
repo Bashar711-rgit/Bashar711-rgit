@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -309,7 +310,7 @@ class TestBuildAlertButtonsV17:
         """الخطوة 4 (v17.4): رابط زر «عرض الرسالة» في الخلفية (msg_link)
         والزر هو الوجهة — لا سطر رابط ظاهر في النص."""
         built = build_alert_html(_data(chat_username="mygroup", topic_id=7))
-        group_btn = next(b for b in _row(built) if b["text"] == "عرض الرسالة")
+        group_btn = next(b for b in _row(built) if _strip_rtl(b["text"]) == "عرض الرسالة")
         assert group_btn["url"] == "https://t.me/mygroup/7/4242"
         assert built["msg_link"] == group_btn["url"]  # الرابط في الخلفية = الزر
         assert "رابط الرساله :" not in built["text"]  # ولا يظهر نصاً
@@ -474,7 +475,7 @@ class TestSafeSendLadderV17:
         # المحاولة الثالثة: بلا أزرار معطوبة — v17.4: النص الأصلي حرفياً
         kb2 = _buttons_of(bot.calls[2]["payload"])
         assert kb2 == []
-        assert bot.calls[2]["payload"]["text"] == "نص الرسالة"
+        assert _strip_rtl(bot.calls[2]["payload"]["text"]) == "نص الرسالة"
 
     @pytest.mark.asyncio
     async def test_url_invalid_fallback_success_on_first_retry(self):

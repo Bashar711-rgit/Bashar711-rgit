@@ -575,6 +575,12 @@ class _ConfigData:
     # (ضمان الفتح)، وإلا يبقى tg://user عبر MTProto-first + callback.
     REALTIME_SENDER_RESOLVE_ENABLED: bool
     REALTIME_SENDER_RESOLVE_TIMEOUT_S: float
+    # ══ v17.8 توحيد تصميم التنبيهات — اتجاه RTL (طلب المالك) ══
+    # تثبيت الاتجاه الأساسي لكل سطر عربي بمحرف RLM غير المرئي (U+200F)
+    # فيبدأ النص العربي من اليمين وتحاذى الفقاعة يميناً قدر إمكانات المنصة.
+    # صفر تغيير في المحتوى الظاهر — المحرف في بداية السطر حصراً، والأسطر
+    # الإنجليزية تبقى كما هي. false يعيد سلوك v17.7 حرفياً.
+    ALERT_RTL_FORMAT: bool
     # تصدير روابط الدعوة للمصادر الخاصة (false حتى موافقة المالك — عمليات حية).
     ALERT_INVITE_EXPORT_ENABLED: bool
     # سقف انتظار إثراء المرسل قبل بناء زر «مراسلة» (ملّي ثانية) في مسار الإرسال.
@@ -1079,6 +1085,7 @@ class Config:
             # ══ v17.7 الحل اللحظي للهوية (طلب المالك) ══
             REALTIME_SENDER_RESOLVE_ENABLED=SecretManager.get_bool("REALTIME_SENDER_RESOLVE_ENABLED", True),
             REALTIME_SENDER_RESOLVE_TIMEOUT_S=SecretManager.get_float("REALTIME_SENDER_RESOLVE_TIMEOUT_S", 3.0, required=False),
+            ALERT_RTL_FORMAT=SecretManager.get_bool("ALERT_RTL_FORMAT", True),
             ALERT_TG_USER_BLOCK_TTL_PRIVACY_S=SecretManager.get_int("ALERT_TG_USER_BLOCK_TTL_PRIVACY_S", 21600, required=False),
             ALERT_TG_USER_BLOCK_TTL_TRANSIENT_S=SecretManager.get_int("ALERT_TG_USER_BLOCK_TTL_TRANSIENT_S", 300, required=False),
             ALERT_TIMEOUT_DUP_CHECK=SecretManager.get_bool("ALERT_TIMEOUT_DUP_CHECK", False),
@@ -1355,7 +1362,7 @@ class Config:
 #     الحدث الطازج يُسلّم متأخراً بدل إسقاطه (قتل نمط stale_dropped_
 #     queue_wait=285 أسقاط من بوت حي). فوق التشبع يبقى صمام القبول
 #     عند الالتقاط هو الحارس (تكلفة صفر كما v15.4.1).
-BOT_VERSION: Final = "17.7.0"
+BOT_VERSION: Final = "17.8.0"
 BOT_CODENAME: Final = "موثوقية أزرار التنبيهات — إيصالات تسليم 100% + مخطط تنبيه AlertSpec + مدقق روابط صارم + سلّم مرشّحي المرسل مع reach_class + محرك تسليم deliver_alert بميزانيات منفصلة + outbox بقفل ذرّي + إصلاح متدهور من اللوحة + مراقبة [DELIVERY] | v17.6: طبقة الوصول للمرسل وللرسالة (link-access) — أسماء المرسل النشطة وصحة المسارات وبروفايل المحادثات تعلّم الإنتاج ويصحح الزرين من جذورها | v17.7: الحل اللحظي للهوية — يوزرات/معرفات كل مرسل لحظة البناء مكتوبة فوراً في DB وزر «مراسلة» يفتح المحادثة بـ t.me عند توفر أي يوزرنيم"
 
 # =============================================================================

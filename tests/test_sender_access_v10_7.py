@@ -37,6 +37,7 @@ from telethon.tl.types import (
     MessageEntityTextUrl,
     User as TgUser,
 )
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -425,7 +426,7 @@ async def test_acceptance_1_username_opens_tme_link(db):
     sends = [c for c in client.calls if c["kind"] == "message"]
     assert len(sends) == 1
     assert sends[0].get("parse_mode") == "html"
-    assert sends[0]["text"] == "محتاج حل واجب رياضيات"  # v17.4: النص الأصلي حرفياً
+    assert _strip_rtl(sends[0]["text"]) == "محتاج حل واجب رياضيات"  # v17.4: النص الأصلي حرفياً
     assert not _mention_call(client)  # لا mention — بلا مرساة في القالب الأدنى
     assert client.forward_calls == []
 
@@ -443,7 +444,7 @@ async def test_acceptance_2_no_username_mention_opens_profile(db):
     assert not _mention_call(client)  # بلا مرساة → لا mention
     sends = [c for c in client.calls if c["kind"] == "message"]
     assert sends and sends[0].get("parse_mode") == "html"
-    assert sends[0]["text"] == "محتاج حل واجب رياضيات"
+    assert _strip_rtl(sends[0]["text"]) == "محتاج حل واجب رياضيات"
     assert client.forward_calls == []
 
 
@@ -466,7 +467,7 @@ async def test_acceptance_3_account2_only_sends_the_mention(db):
     assert not _mention_call(client1)
     assert not _mention_call(client2)
     sends = [c for c in client1.calls if c["kind"] == "message"]
-    assert sends and sends[0]["text"] == "محتاج حل واجب رياضيات"
+    assert sends and _strip_rtl(sends[0]["text"]) == "محتاج حل واجب رياضيات"
 
 
 @pytest.mark.asyncio
@@ -485,7 +486,7 @@ async def test_acceptance_4_owner_outside_target_moves_to_next_account(db):
     assert dead.calls == []  # الحساب الخارج فشل ولم يُرسل
     sends = [c for c in alive.calls if c["kind"] == "message"]
     assert sends, "التنبيه وصل من الحساب البديل"
-    assert sends[0]["text"] == "محتاج حل واجب رياضيات"
+    assert _strip_rtl(sends[0]["text"]) == "محتاج حل واجب رياضيات"
 
 
 @pytest.mark.asyncio
@@ -518,7 +519,7 @@ async def test_acceptance_6_restart_queue_survives_via_sender_access(db):
     data = _alert_data(sender_access_hash=None)  # حدث مُسترجَع من الطابور
     await m._send_alert(data, "واجب", data["text"], "acc6-hash", {"rule_tag": None})
     sends = [c for c in client.calls if c["kind"] == "message"]
-    assert sends and sends[0]["text"] == "محتاج حل واجب رياضيات"
+    assert sends and _strip_rtl(sends[0]["text"]) == "محتاج حل واجب رياضيات"
     # سجل sender_access لا يزال محفوظاً بعد «إعادة التشغيل»
     row = await db._fetchone(
         "SELECT access_hash FROM sender_access WHERE sender_id = ? AND account_name = 'Account 1'",

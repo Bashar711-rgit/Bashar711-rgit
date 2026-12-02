@@ -52,6 +52,7 @@ from sender_resolver import (
 )
 from telethon.extensions import html as tg_html
 from telethon.tl.types import MessageEntityMentionName
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 
 # ───────────────────────────── helpers ─────────────────────────────
@@ -492,7 +493,7 @@ async def test_do_send_advances_to_next_tier_on_invalid(db):
     # الإرسال تم عبر المسار HTML العادي بنص القالب الأدنى الحرفي
     assert any(c.get("parse_mode") == "html" for c in client.calls)
     html_call = next(c for c in client.calls if c.get("parse_mode") == "html")
-    assert html_call["text"] == "ابغي حل اسيمنت فيزياءجة"
+    assert _strip_rtl(html_call["text"]) == "ابغي حل اسيمنت فيزياءجة"
 
 
 @pytest.mark.asyncio
@@ -639,7 +640,7 @@ async def test_alert_builder_output_is_mention_fixable(db):
             "id": CHAT_ID, "message_id": MSG_ID, "username": None}
     alert_text, _buttons = m._build_alert(sender, chat, "واجب", "محتاج حل واجب", {"rule_tag": None})
     # v17.4: النص الأصلي حرفياً — بلا مرساة → لا mention fixer
-    assert alert_text == "محتاج حل واجب"
+    assert _strip_rtl(alert_text) == "محتاج حل واجب"
     out = build_mention_entities(alert_text, SENDER_ID, _iu(GOOD_HASH))
     assert out is None
     # والأزرار محمولة كاملة (النقر فيها لا في النص)

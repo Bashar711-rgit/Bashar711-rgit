@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -378,7 +379,7 @@ class TestCardV13:
         """v17.4 (القالب الأدنى): النص = النص الأصلي حرفياً — بلا ترويسة
         ولا اسم ولا يوزرنيم ظاهر (الهوية في الخلفية/الأزرار)."""
         built = build_alert_html(_data())
-        assert built["text"] == escape_alert_body(ORIG)
+        assert _strip_rtl(built["text"]) == escape_alert_body(ORIG)
         assert "👤" not in built["text"] and "ليان" not in built["text"]
         assert "@layan_l9" not in built["text"]
 
@@ -388,7 +389,7 @@ class TestCardV13:
         visible = _visible(built["text"])
         assert "المرسل : " not in visible
         assert "نص الرساله :" not in visible
-        assert visible == ORIG
+        assert _strip_rtl(visible) == ORIG
 
     def test_3_message_label_absent(self):
         """v17.4: تسمية «نص الرساله :» حُذفت من القالب الظاهر (الثابت تاريخي)."""
@@ -400,7 +401,7 @@ class TestCardV13:
     def test_4_arabic_content_preserved(self):
         orig = "أَبِي حل الواجب — اللغة العربية 📚\nوالسطر الثاني"
         built = build_alert_html(_data(text=orig))
-        assert built["text"] == escape_alert_body(orig)
+        assert _strip_rtl(built["text"]) == escape_alert_body(orig)
 
     def test_5_long_text_truncated_within_limit(self):
         long_text = "ط" * 6000
@@ -418,19 +419,19 @@ class TestCardV13:
 
     def test_7_contact_button_linked_to_correct_sender(self):
         built = build_alert_html(_data(sender_username="layan_l9"))
-        contact = next(b for b in built["buttons"][0] if b["text"] == "مراسلة")  # v17.2
+        contact = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة")  # v17.2
         assert contact["url"] == "https://t.me/layan_l9"
 
     def test_8_view_button_linked_to_correct_source_public(self):
         """v16.5.0: جروب → الرسالة داخل القروب (t.me/{u}/{id})."""
         built = build_alert_html(_data(chat_username="mygroup"))
-        group_btn = next(b for b in built["buttons"][0] if b["text"] == "عرض الرسالة")  # v17.2
+        group_btn = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "عرض الرسالة")  # v17.2
         assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"
 
     def test_8b_view_button_private_group(self):
         """v16.5.0: جروب → الرسالة داخل القروب الخاصة (t.me/c/{inner}/{id})."""
         built = build_alert_html(_data(chat_username=None))
-        group_btn = next(b for b in built["buttons"][0] if b["text"] == "عرض الرسالة")  # v17.2
+        group_btn = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "عرض الرسالة")  # v17.2
         assert group_btn["url"] == f"https://t.me/c/{INNER}/{MSG_ID}"
 
     def test_9_no_fake_links_channel_sender(self):
@@ -457,7 +458,7 @@ class TestCardV13:
             display_name="ليان", message_text=ORIG, target=target)
         assert pack["formatting_entities"] is None
         assert pack["clickable"] is False
-        assert pack["plain_text"] == escape_alert_body(ORIG)
+        assert _strip_rtl(pack["plain_text"]) == escape_alert_body(ORIG)
 
     def test_11_minimal_card_identity_and_echo_layers(self):
         """v17.4: بطاقتنا الجديدة نص خام — لا توقيع نصي لها (حاجز الصدى
@@ -465,7 +466,7 @@ class TestCardV13:
         تبقى مكتشفة للتوافق (بطاقات القناة القديمة)."""
         built = build_alert_html(_data())
         visible = _visible(built["text"])
-        assert visible == ORIG  # بلا توقيع نصي — بطاقة v17.4 شفافة
+        assert _strip_rtl(visible) == ORIG  # بلا توقيع نصي — بطاقة v17.4 شفافة
         # التوقيعات التاريخية تبقى معترفاً بها
         assert is_alert_card_echo("👤 ليان\nنص الرساله :\nنص") is True
         assert is_alert_card_echo("المرسل: ليان\n\nنص الرسالة:\nنص") is True
@@ -493,18 +494,18 @@ class TestCardV13:
     def test_13_media_message_caption_handled(self):
         built = build_alert_html(_data(text="شرح الواجب في الصورة", media_type="photo"))
         # v17.4: نص التسمية (caption) يعرض كما ورد حرفياً
-        assert built["text"] == escape_alert_body("شرح الواجب في الصورة")
+        assert _strip_rtl(built["text"]) == escape_alert_body("شرح الواجب في الصورة")
 
     def test_14_no_text_message_safe_card(self):
         """رسالة بلا نص (وسائط فقط) — وصف واضح صادق بلا تنبيه فارغ (v17.4)."""
         built = build_alert_html(_data(text="", media_type="photo"))
         assert built["text"]
-        assert _visible(built["text"]) == "📷 رسالة صورة بلا نص"
+        assert _strip_rtl(_visible(built["text"])) == "📷 رسالة صورة بلا نص"
 
     def test_15_empty_media_label_not_fabricated(self):
         """لا يُعرض نص بديل يوهم بأنه النص الأصلي — الوصف الواضح الصادق
         (📎 رسالة وسائط بلا نص) هو الآلية المعتمدة v17.4."""
         built = build_alert_html(_data(text=""))
         visible = _visible(built["text"])
-        assert visible == MEDIA_ONLY_PLACEHOLDER
+        assert _strip_rtl(visible) == MEDIA_ONLY_PLACEHOLDER
         assert "رابط الرساله :" not in visible

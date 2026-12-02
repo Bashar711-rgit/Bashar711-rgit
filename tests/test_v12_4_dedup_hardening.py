@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 """اختبارات v12.4.0 — سد نوافذ تكرار التنبيه المتبقية + إثبات البطاقة الكاملة.
 
 الجذور المثبتة والمغلقة هنا:
@@ -458,7 +459,7 @@ class TestDeliveryVerifierFixed:
         التوقيعات التاريخية (👤/B_Bot/المرسل:) تبقى معترفاً بها للبطاقات
         القديمة الموجودة في القناة."""
         plain = _card_plain_text()
-        assert plain == TEXT  # v17.4: النص الأصلي حرفياً — بلا توقيع نصي
+        assert _strip_rtl(plain) == TEXT  # v17.4: النص الأصلي حرفياً — بلا توقيع نصي
         # التوقيعات التاريخية تبقى معترفاً بها (بطاقات القناة القديمة)
         legacy = "👤 هناء العنزي\nنص الرساله :\nنص"
         assert mon._is_current_card_header(legacy.lstrip()) is True
@@ -506,7 +507,7 @@ class TestUnifiedCardCompleteness:
         كل الترويسات والتسميات والروابط الظاهرة محذوفة نهائياً."""
         built = self._built()
         t = built["text"]
-        assert t == TEXT  # v17.4: النص الأصلي حرفياً
+        assert _strip_rtl(t) == TEXT  # v17.4: النص الأصلي حرفياً
         assert "👤" not in t
         assert "المرسل : " not in t
         assert "نص الرساله :" not in t
@@ -526,7 +527,7 @@ class TestUnifiedCardCompleteness:
         لا بيانات مختلقة (v17.4)."""
         built = self._built(sender_username=None)
         t = built["text"]
-        assert t == TEXT
+        assert _strip_rtl(t) == TEXT
         assert "— @" not in t  # لا @username مُختلق
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}

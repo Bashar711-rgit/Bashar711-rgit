@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 """اختبارات القالب الموحد v11.6 — مصفوفة الحالات الـ14 الإلزامية (مواصفة المهلة).
 
 القالب الحرفي المطلوب — الصيغة الدنيا v17.4 (طلب المالك):
@@ -86,7 +87,7 @@ def _assert_template_contract(text: str, *, username: str = None,
     الرابط كنص ظاهر، معرف المرسل، أسماء قنوات التنبيهات، أي تسمية أخرى.
     (username/name/sender_id بقاء في التوقيع لتوافق المستدعين — لا تُكوّن نصاً)."""
     if body is not None:
-        assert text == escape_alert_body(body), \
+        assert _strip_rtl(text) == escape_alert_body(body), \
             f"النص ليس النص الأصلي الحرفي: {text[:80]!r}"
     visible = _visible(text)
     # العناصر الممنوعة ظهورها نهائياً (v17.4)
@@ -138,7 +139,7 @@ class TestSenderIdentityCases:
                               name="محمد العمري",
                                   body=ORIG, sender_id=SENDER_ID)
         assert built["contact_method"] == "username"
-        contact = next(b for b in _row(built) if b["text"] == "مراسلة")  # v17.2
+        contact = next(b for b in _row(built) if _strip_rtl(b["text"]) == "مراسلة")  # v17.2
         assert contact["url"] == "https://t.me/mohammed_99"
 
     def test_case2_no_username_with_id(self):
@@ -147,7 +148,7 @@ class TestSenderIdentityCases:
         built = build_alert_html(_data())
         _assert_template_contract(built["text"], username=None,
                                   name="محمد العمري", body=ORIG, sender_id=SENDER_ID)
-        contact = next(b for b in _row(built) if b["text"] == "مراسلة")
+        contact = next(b for b in _row(built) if _strip_rtl(b["text"]) == "مراسلة")
         # v17.2: رابط الزر tg://user?id (المرشّح الأول — MTProto-first)
         # وتسمية «مراسلة» الثابتة لا تعتمد على اسم الظاهر
         assert contact["url"] == "tg://user?id=6079171409"
@@ -180,10 +181,10 @@ class TestChatKindCases:
         """حالة 4: مجموعة عامة → زر «جروب» يقود t.me/{u}/{id} —
         الرسالة داخل القروب (v16.5.0)."""
         built = build_alert_html(_data(chat_username="mygroup"))
-        group_btn = next(b for b in _row(built) if b["text"] == "عرض الرسالة")  # v17.2
+        group_btn = next(b for b in _row(built) if _strip_rtl(b["text"]) == "عرض الرسالة")  # v17.2
         assert group_btn["url"] == f"https://t.me/mygroup/{MSG_ID}"  # الرسالة داخل القروب
         # ورابط الرسالة الكامل يبقى أفضل وسيلة عرض عند غياب القروب فقط
-        sender_btn = next(b for b in _row(built) if b["text"] == "مراسلة")
+        sender_btn = next(b for b in _row(built) if _strip_rtl(b["text"]) == "مراسلة")
         # v17.2: رابط الزر tg://user?id (المرشّح الأول — MTProto-first)
         assert sender_btn["url"] == "tg://user?id=6079171409"
 
@@ -191,7 +192,7 @@ class TestChatKindCases:
         """حالة 5: مجموعة خاصة → زر «جروب» بصيغة t.me/c/{inner}/{id}
         (يفتح المجموعة ويقفز للرسالة — v16.5.0)."""
         built = build_alert_html(_data())  # chat_id=-100... بلا username
-        group_btn = next(b for b in _row(built) if b["text"] == "عرض الرسالة")  # v17.2
+        group_btn = next(b for b in _row(built) if _strip_rtl(b["text"]) == "عرض الرسالة")  # v17.2
         assert group_btn["url"] == f"https://t.me/c/{INNER}/{MSG_ID}"
 
     def test_case6_channel_post(self):
@@ -206,7 +207,7 @@ class TestChatKindCases:
         # القنوات/المحذوفون بلا زر مرسل مختلق — زر العرض فقط (v17.2)
         assert [b["text"] for b in _row(built)] == ["عرض الرسالة"]
         # رابط القروب (هوية القناة/النشر) مستقل عن رابط المرسل
-        group_btn = next((b for b in _row(built) if b["text"] == "عرض الرسالة"), None)
+        group_btn = next((b for b in _row(built) if _strip_rtl(b["text"]) == "عرض الرسالة"), None)
         assert group_btn is not None and "/c/" in group_btn["url"]
 
 
@@ -220,9 +221,9 @@ class TestContentCases:
         (النص كله = التنبيه — v17.4)."""
         multi = "سطر أول\nسطر ثاني\n\nسطر رابع بعد فاصل"
         built = build_alert_html(_data(text=multi))
-        assert built["text"] == escape_alert_body(multi)
+        assert _strip_rtl(built["text"]) == escape_alert_body(multi)
         visible = _visible(built["text"])
-        assert visible.split("\n") == multi.split("\n")
+        assert _strip_rtl(visible).split("\n") == multi.split("\n")
 
     def test_case8_html_marks_and_quotes(self):
         """حالة 8: <tag> و& وعلامات اقتباس → تظهر نصاً عادياً ولا تكسر HTML."""
@@ -248,16 +249,16 @@ class TestContentCases:
         من تيليجرام) والأزرار باقية (v17.4)."""
         built = build_alert_html(_data(text=""))
         visible = _visible(built["text"])
-        assert visible == MEDIA_ONLY_PLACEHOLDER
+        assert _strip_rtl(visible) == MEDIA_ONLY_PLACEHOLDER
         assert "<blockquote>" not in built["text"]
         assert len(_row(built)) >= 1
         # وصف مُنوع بحسب نوع الوسيط إن توفر
         built_photo = build_alert_html(_data(text="", media_type="photo"))
-        assert _visible(built_photo["text"]) == "📷 رسالة صورة بلا نص"
+        assert _strip_rtl(_visible(built_photo["text"])) == "📷 رسالة صورة بلا نص"
         # حزمة الكيانات للمسار الاحتياطي بنفس القالب الأدنى (v17.4)
         t = resolve_contact_target(sender_id=SENDER_ID)
         pack = build_alert_entity_pack("محمد العمري", "", t)
-        assert pack["plain_text"] == MEDIA_ONLY_PLACEHOLDER
+        assert _strip_rtl(pack["plain_text"]) == MEDIA_ONLY_PLACEHOLDER
         assert pack["formatting_entities"] is None and pack["clickable"] is False
 
 
@@ -275,7 +276,7 @@ class TestMissingLinkCase:
         assert all(b["text"] != "عرض الرسالة" for b in row)
         assert all("None" not in str(b.get("url")) for b in row)
         assert all(b["text"] != "#" for b in row)
-        contact = next((b for b in row if b["text"] == "مراسلة"), None)
+        contact = next((b for b in row if _strip_rtl(b["text"]) == "مراسلة"), None)
         assert contact is not None  # زر «مراسلة» مستقل عن رابط الرسالة (v17.2)
 
     def test_view_falls_back_to_group_root(self):
@@ -332,9 +333,9 @@ class TestFailureAndRetryCases:
         assert all(b.get("url") != f"tg://user?id={SENDER_ID}" for b in kb2)
         assert {"text": "مراسلة",
                 "url": f"tg://openmessage?user_id={SENDER_ID}"} in kb2
-        assert any(b["text"] == "عرض الرسالة" for b in kb2)  # زر العرض باقٍ
+        assert any(_strip_rtl(b["text"]) == "عرض الرسالة" for b in kb2)  # زر العرض باقٍ
         # النص الأصلي الحرفي يبقى كما هو بعد الإعادة (v17.4 — بلا مرساة اسم)
-        assert bot.calls[1]["payload"]["text"] == escape_alert_body(ORIG)
+        assert _strip_rtl(bot.calls[1]["payload"]["text"]) == escape_alert_body(ORIG)
 
     def test_case12_malformed_html_still_sends(self):
         """نص مستخدم يشبه HTML لا يفسد الإرسال — هروب كامل قبل sendMessage."""
@@ -417,7 +418,7 @@ class TestAllSendPathsCase:
                                    first_name="محمد", last_name="العمري")
         pack = build_alert_entity_pack("محمد العمري", ORIG, t,
                                        header_name="محمد العمري — @user1")
-        assert pack["plain_text"] == escape_alert_body(ORIG)
+        assert _strip_rtl(pack["plain_text"]) == escape_alert_body(ORIG)
         assert pack["formatting_entities"] is None
         assert pack["clickable"] is False
 

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+from contact_target import strip_alert_direction_marks as _strip_rtl  # v17.8 RTL compat
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
@@ -290,7 +291,7 @@ class TestMandatorySenderMatrix:
     def test_case1_sender_with_username_and_id(self):
         """v17.4: الهوية كلها في الخلفية (button_kwargs + الزر) — النص أصلي حرفي."""
         built = build_alert_html(_data())
-        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert f"https://t.me/{SPEC_USERNAME}" not in built["text"]
         assert f"ID {SPEC_USERNAME_ID}" not in built["text"]
         assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
@@ -299,13 +300,13 @@ class TestMandatorySenderMatrix:
     def test_case2_sender_without_username_with_id(self):
         built = build_alert_html(_data(sender_id=SPEC_ID_ONLY,
                                        sender_username=None))
-        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_ID_ONLY}"
 
     def test_case3_single_char_name(self):
         """اسم حرف واحد — بلا قيم وهمية (v17.4: الاسم لا يُعرض أصلاً)."""
         built = build_alert_html(_data(sender_display="F", sender_username=None))
-        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert "ID " not in _visible(built["text"])
         assert "@None" not in built["text"] and "@Unknown" not in built["text"]
         assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
@@ -313,13 +314,13 @@ class TestMandatorySenderMatrix:
     def test_case4_arabic_name(self):
         built = build_alert_html(_data(sender_display="ام تهاني",
                                        sender_username=None))
-        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
 
     def test_case5_english_name(self):
         built = build_alert_html(_data(sender_display="Um Tahani",
                                        sender_username=None))
-        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
 
     def test_case6_username_letters_digits_underscore(self):
@@ -330,7 +331,7 @@ class TestMandatorySenderMatrix:
     def test_case7_missing_or_invalid_username(self):
         """يوزرنيم مفقود/غير صالح → زر tg://user?id — بلا @None/@Unknown."""
         built = build_alert_html(_data(sender_username=None))
-        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert "@None" not in built["text"]
         built2 = build_alert_html(_data(sender_username="bad user!"))
         assert "@bad user!" not in built2["text"]
@@ -373,7 +374,7 @@ class TestSenderIdentityPreserved:
         شيء منها يُعرض في نص التنبيه."""
         built = build_alert_html(_data())
         t = built["text"]
-        assert t == escape_alert_body(SPEC_TEXT)   # النص الأصلي حرفياً
+        assert _strip_rtl(t) == escape_alert_body(SPEC_TEXT)   # النص الأصلي حرفياً
         assert "ام تهاني" not in t                 # بلا اسم ظاهر
         assert "@NADA_SALEH_AL_ATEEQ2" not in t    # بلا يوزرنيم ظاهر
         assert f"ID {SPEC_USERNAME_ID}" not in t   # بلا عرض ID
@@ -386,7 +387,7 @@ class TestSenderIdentityPreserved:
         """بلا username → بلا @None/@Unknown في النص ولا في القيم المشتقة."""
         built = build_alert_html(_data(sender_username=None))
         t = built["text"]
-        assert t == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(t) == escape_alert_body(SPEC_TEXT)
         assert "@None" not in t and "@Unknown" not in t
         assert "UNAVAILABLE" not in t and "NOT_APPLICABLE" not in t
         assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
@@ -417,7 +418,7 @@ class TestSenderIdentityPreserved:
             header_name=built["header_name"],
             chat_id=SPEC_CHAT_ID,
         )
-        assert pack["plain_text"] == "نص"
+        assert _strip_rtl(pack["plain_text"]) == "نص"
         assert "👤" not in pack["plain_text"]
         assert f"المحادثة : " not in pack["plain_text"]
         assert f"ID {SPEC_USERNAME_ID}" not in pack["plain_text"]
@@ -443,7 +444,7 @@ class TestForbiddenIdentityNames:
         built = build_alert_html(_data(sender_display="S_boot",
                                        sender_username=None))
         assert "S_boot" not in built["text"]
-        assert built["text"] == escape_alert_body(SPEC_TEXT)
+        assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
     def test_b_bot_never_displayed_as_sender(self):
         built = build_alert_html(_data(sender_display="B_Bot",
                                        sender_username=None))
