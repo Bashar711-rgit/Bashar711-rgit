@@ -515,25 +515,23 @@ class TestUnifiedCardCompleteness:
         assert "https://t.me/src_group" not in t  # الرابط في الزر حصراً
 
     def test_card_has_both_buttons_with_correct_targets(self):
+        """v17.9: زر «مراسلة» بالصيغة الحصرية بالمعرّف الحقيقي."""
         built = self._built()
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
         assert set(by_text) == {"عرض الرسالة", "مراسلة"}  # v17.2
-        assert by_text["عرض الرسالة"]["url"] == "https://t.me/src_group/531011"  # الرسالة داخل القروب
-        assert by_text["مراسلة"]["url"] == "https://t.me/Lara507"
-
+        assert by_text["عرض الرسالة"]["url"] == "https://t.me/src_group/531011"
+        assert by_text["مراسلة"]["url"] == f"tg://openmessage?user_id={SENDER_ID}"
     def test_no_username_still_reachable_and_complete(self):
-        """بلا username: النص الأصلي حرفياً + زر «مراسلة» tg://user?id —
-        لا بيانات مختلقة (v17.4)."""
+        """بلا username: النص الأصلي حرفياً + زر «مراسلة» بالصيغة الحصرية
+        بالمعرّف الحقيقي — لا بيانات مختلقة (v17.4 + v17.9)."""
         built = self._built(sender_username=None)
         t = built["text"]
         assert _strip_rtl(t) == TEXT
         assert "— @" not in t  # لا @username مُختلق
         row = built["buttons"][0]
         by_text = {b["text"]: b for b in row}
-        # v17.1: زر «مراسلة» برابط tg://user?id (المرشّح الأول)
-        assert by_text["مراسلة"]["url"] == f"tg://user?id={SENDER_ID}"  # v17.2
-
+        assert by_text["مراسلة"]["url"] == f"tg://openmessage?user_id={SENDER_ID}"
     def test_long_text_truncated_with_marker_not_silently(self):
         """نص طويل جداً: يُقص مع علامة … وسجل تحذير — لا حذف صامت كامل
         (v17.4: النص كله = التنبيه)."""

@@ -2,36 +2,38 @@
 """
 alert_bot.py - v17.1 Alert Bot - نظام مراسلة المرسل + واجهة التنبيهات الموحدة.
 
-v17.1 — توحيد بناء روابط الأزرار (تحديث مواصفة المالك — مصدر واحد للحقيقة):
+v17.9 — الصيغة الحصرية لزر «مراسلة» (مواصفة المالك — تعمل على كل التنبيهات):
   * message_context.py هو المصدر الوحيد لكل روابط تيليجرام:
-      - contact_candidates(sender_id, usernames, deleted) — سلّم مرشّحي
-        زر «مراسلة»: username نشط صالح (regex ^[A-Za-z][A-Za-z0-9_]{4,31}$
-        بعد إزالة @/المسافات — usernames النشطة لا username وحده) ←
-        tg://user?id={sid} (عبر مسار MTProto-first القائم) ←
-        tg://openmessage?user_id={sid} ← لا شيء (محذوف/مخفي/sid=0).
+      - contact_candidates(sender_id, usernames, deleted) — زر «مراسلة»
+        صيغة واحدة حصراً:
+            tg://openmessage?user_id={USER_ID}
+        بمعرّف تيليجرام الحقيقي الموثّق للمرسل — بلا اشتراط يوزرنيم،
+        وبلا tg://user?id= وبلا t.me/{username} في الزر إطلاقاً، وبلا
+        معرّف BR7 الداخلي ولا قيم افتراضية (محذوف/مخفي/sid=0 → لا رابط
+        والسبب يُسجَّل).
       - build_group_urls(chat, chat_id, message) — (primary, fallback) لزر
-        «جروب»/سطر «رابط الرساله»: عام t.me/{u}/{mid} (fallback
+        «عرض الرسالة»: عام t.me/{u}/{mid} (fallback
         tg://resolve?domain={u}&post={mid})، خاص -100 t.me/c/{inner}/{mid}
         (fallback tg://privatepost?channel={inner}&post={mid})، topics قبل
         msg (General=1 لا يُضاف)، قروب قديم/بلا msg → (None, None).
-  * زر «مراسلة» (v17.1 — سلّم المرشّحين): username نشط ← tg://user?id
-    (يُسلّم عبر مسار MTProto-first القائم — Bot API وحده قد يرفضه
-    BUTTON_USER_* فيتقدّم السلّم) ← tg://openmessage ← زر callback
-    الاحتياطي. المحذوف/المخفي/بلا معرّف لا مرشّح له. tg://user?id يبقى
-    مسموحاً كمرساة mention داخل نص HTML مع fallback للنص العادي (heal).
-  * زر «جروب» يقود **الرسالة داخل القروب** حصراً — نفس الرابط المعروض في
-    سطر «رابط الرساله :» بالنص؛ بلا msg_id صالح يرجع الزر لجذر القروب
-    (group_link=root) — ويُحذف فقط إن لم يوجد أي رابط إطلاقاً. ومن
-    عنوان القروب لا يُبنى رابط أبداً.
+  * زر «مراسلة» (v17.9): openmessage حصراً — يُسلّم عبر مسار MTProto-first
+    القائم (العميل الحي يخزّن الزر كما هو) ثم Bot API. رفض الزر
+    (BUTTON_USER_*/BUTTON_URL_INVALID لأجل زر المراسلة) → زر callback
+    الاحتياطي «مراسلة» + تسجيل الرفض — والتنبيه لا يتوقف أبداً. المحذوف/
+    المخفي/بلا معرّف لا مرشّح رابط له (زر callback عند وجود معرّف).
+  * زر «عرض الرسالة» كما هو دون أي تعديل (v17.9 — طلب المالك): رابط
+    الرسالة الأصلية حصراً — بلا تغيير في بنايته ولا في تنفيذه.
   * زر callback احتياطي «مراسلة» (غياب أي مرشّح رابط أو نُفدت المرشّحات
-    عند BUTTON_USER_*): عند الضغط يجيب البوت منبثقاً alert=True؛ وإن
+    عند رفض الزر): عند الضغط يجيب البوت منبثقاً alert=True؛ وإن
     زاد النص عن ~200 حرف أُرسل رسالة خاصة لمن ضغط؛ وإن تعذر ذلك وصلت
     نسخة مختصرة في القناة (alert_ui). المرسل المخفي (هوية قناة) بلا زر.
-  * الإرسال الآمن: BUTTON_USER_* → إعادة فورية بالمرشّح التالي من
-    contact_candidates ثم زر callback الاحتياطي؛ BUTTON_URL_INVALID →
-    إعادة فورية بالـ fallback (tg://resolve/tg://privatepost)؛ فشل →
-    إرسال التنبيه بدون الأزرار المعطوبة. لا استثناء يوقف التنبيه أبداً.
-  * اللوغ: contact=username|user_id|openmessage|callback|none و
+  * الإرسال الآمن: رفض زر المراسلة → إعادة فورية بزر callback الاحتياطي
+    (الصيغة الحصرية لا مرشّح آخر) + تسجيل الرفض؛ BUTTON_URL_INVALID لأجل
+    روابط العرض → إعادة فورية بالـ fallback (tg://resolve/tg://privatepost
+    للجروب)؛ فشل → إرسال التنبيه بدون الأزرار المعطوبة. لا استثناء
+    يوقف التنبيه أبداً.
+  * اللوغ: contact=openmessage|callback|none و
+    group_link=public|private|topic|root|fallback|none (سجل [ALERT] واحد).
     group_link=public|private|topic|root|fallback|none (سجل [ALERT] واحد).
 
 v15.0.0 — الأزرار فعّالة لكل تنبيه (طلب المالك):
@@ -395,24 +397,20 @@ def build_alert_buttons(
 
         [ عرض الرسالة ] [ مراسلة ]
 
-    * زر «مراسلة» — الخطوة 2: الرابط من contact_candidates حصراً (الدالة
-      المركزية build_sender_contact_url في message_context — المصدر الوحيد)،
-      وأول مرشّح يُستخدم:
-        1. username نشط صالح → https://t.me/{u}
-        2. sender_id>0 → tg://user?id={sid} — يُسلّم عبر مسار MTProto-first
-           القائم؛ Bot API وحده قد يرفضه BUTTON_USER_* فيتقدّم سلّم الإرسال
-           للمرشّح التالي
-        3. sender_id>0 → tg://openmessage?user_id={sid} — صيغة غير مضمونة
-           (مواصفة المالك v17.2) — مرشّح احتياطي أخير لا ضمانة
-        4. محذوف/مخفي/بلا معرّف → لا مرشّح — ويظهر **زر callback الاحتياطي
-           «مراسلة»** (خطوة 4) إن وُجد معرّف مستخدم: عند الضغط يرد البوت
-           بالمتاح (يوزرنيم، ID، رابط الرسالة).
+    * زر «مراسلة» — الصيغة الحصرية (v17.9 — مواصفة المالك): الرابط من
+      contact_candidates حصراً (المصدر الوحيد message_context)، وأول
+      مرشّح يُستخدم — صيغة واحدة فقط:
+          tg://openmessage?user_id={USER_ID}
+      بمعرّف تيليجرام الحقيقي الموثّق للمرسل — لا اشتراط يوزرنيم، ولا
+      t.me/{username}، ولا tg://user?id=، ولا معرّف BR7 الداخلي ولا قيمة
+      افتراضية. محذوف/مخفي (هوية قناة)/بلا معرّف → لا مرشّح — ويظهر **زر
+      callback الاحتياطي «مراسلة»** إن وُجد معرّف مستخدم: عند الضغط يرد
+      البوت بالمتاح (يوزرنيم، ID، رابط الرسالة).
       التسمية «مراسلة» ثابتة دائماً — لا تعتمد على اسم المرسل الظاهر (قد
       يكون حرفاً واحداً أو مختصراً أو غير متوفر) — الميزة الإلزامية v17.2.
-      force_contact_callback=True بعد نُفد مرشّحات المراسلة كلها عند رفض
-      BUTTON_USER_* — يُحذف زر المراسلة (URL) فقط ويحلّ مكانه زر callback
-      الاحتياطي (مواصفة المالك: يتقدّم السلّم ثم يحذف زر المراسلة فقط ثم
-      callback) — بقية الأزرار تبقى.
+      force_contact_callback=True بعد رفض زر openmessage عند BUTTON_USER_*/
+      BUTTON_URL_INVALID — يُستبدل زر المراسلة (URL) بزر callback الاحتياطي
+      (بقية الأزرار و«عرض الرسالة» تبقى كما هي) — التنبيه لا يتوقف.
     * group_url_fallback: محجوز لسلّم إرسال AlertBot عند BUTTON_URL_INVALID
       (الخطوة 4) — ليس وجهة زر هنا أبداً؛ الزر يُبنى من msg_link حصراً.
     * زر «عرض الرسالة» — الخطوة 3: رابط الرسالة الأصلية حصراً —
@@ -1786,7 +1784,7 @@ class AlertBot:
             and (
                 _tg_user_is_blocked(_psid)
                 # v17.6: الحظر الدائم من DB (sender_route_health) — جليزة 60s
-                or await self._v176_is_route_blocked(_psid, "user_id")
+                or await self._v176_is_route_blocked(_psid, "openmessage")
             )
         )
         if _preheal:
@@ -1900,9 +1898,21 @@ class AlertBot:
             # الاسم يبقى في النص، ولا استثناء يوقف التنبيه.
             # (الخطآن يخصان زر المراسلة تعريفياً — v17 يرقّي المرشّح التالي
             #  حتى لو كان اللوحة الحالية ت.me — سلّم contact_candidates موحّد)
+            # v17.9: رفض زر «مراسلة» (BUTTON_USER_*) — أو رفض
+            # BUTTON_URL_INVALID لأجل زر openmessage تحديداً (زر tg:// هو
+            # المشتبه الأول حين يعرض الصف زر tg://openmessage) → إعادة
+            # فورية بزر callback الاحتياطي «مراسلة» مع بقاء زر «عرض
+            # الرسالة» كما هو + تسجيل الرفض. الصيغة الحصرية لا مرشّح
+            # URL آخر لها (v17.9).
+            _openmsg_url_invalid = (
+                not _url_fallback_used
+                and URL_INVALID_ERROR in desc.upper()
+                and _has_tg_user_button(built)
+            )
             if (
                 not sender_dropped
-                and any(b in desc.upper() for b in BUTTON_USER_ERRORS)
+                and (any(b in desc.upper() for b in BUTTON_USER_ERRORS)
+                     or _openmsg_url_invalid)
             ):
                 _cands = list(((built.get("button_kwargs") or {}).get("contact_candidates")) or [])
                 _next_idx = int(_contact_idx) + 1

@@ -45,6 +45,7 @@ else:  # أجيال Telethon الأقدم
     )
 
 TARGET = int(CFG.TARGET_GROUP_ID)
+SID = 6079171409  # v17.9: sender_id in _data()
 
 
 def _data(**over) -> Dict[str, Any]:
@@ -289,42 +290,9 @@ class _FakeLiveClient:
 
 class TestSendLadder:
     @pytest.mark.asyncio
-    async def test_generic_button_error_no_text_only_success(self):
-        """v17.0.0 (مواصفة الخطوة 4): BUTTON_URL_INVALID → إعادة فورية
-        بالـ fallback (tg://resolve بدل t.me) — والتنبيه يُسلَّم بالزرين."""
-        bot = _FakeAlertBot([
-            (400, {"ok": False, "description": "Bad Request: BUTTON_URL_INVALID"}),
-            (200, {"ok": True}),
-        ])
-        ok, method, reason = await bot.send(_data(sender_username="user1"))
-        assert ok is True and reason == ""
-        assert len(bot.calls) == 2
-        kb1 = (bot.calls[1]["payload"].get("reply_markup") or {}).get("inline_keyboard", [[]])[0]
-        assert any(str(b["url"]).startswith("tg://") for b in kb1)
-
-    @pytest.mark.asyncio
-    async def test_generic_button_error_drops_tg_buttons_first(self):
-        """v17.0.0 (مواصفة الخطوة 4): BUTTON_URL_INVALID → إعادة فورية
-        بالـ fallback ثم بلا أزرار معطوبة عند فشل الـ fallback (النص يبقى
-        بروابطه القابلة للنقر — لا استثناء يوقف التنبيه)."""
-        bot = _FakeAlertBot([
-            (400, {"ok": False, "description": "Bad Request: BUTTON_URL_INVALID"}),
-            (400, {"ok": False, "description": "Bad Request: BUTTON_URL_INVALID"}),
-            (200, {"ok": True}),
-        ])
-        ok, method, reason = await bot.send(_data())  # بلا username → زر مراسلة openmessage
-        assert ok is True and reason == ""
-        assert len(bot.calls) == 3
-        kb1 = (bot.calls[1]["payload"].get("reply_markup") or {}).get("inline_keyboard", [[]])[0]
-        # المحاولة الثانية: نفس وجهة الرسالة بمخطط tg:// البديل
-        assert any(str(b["url"]).startswith("tg://resolve?") or
-                   str(b["url"]).startswith("tg://privatepost?") for b in kb1)
-        kb2 = (bot.calls[2]["payload"].get("reply_markup") or {})
-        assert not kb2  # الأزرار المعطوبة حُذفت — النص فقط
-
-    @pytest.mark.asyncio
     async def test_persistent_button_error_uses_live_client(self):
-        """خطأ زر مستمر → العميل الحي يرسل بنفس النص والأزرار."""
+        """tg:// button in the row -> the live client (MTProto-first) sends
+        the same text and buttons before any Bot API failure."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: REPLY_MARKUP_INVALID"}),
             (400, {"ok": False, "description": "Bad Request: REPLY_MARKUP_INVALID"}),
@@ -332,13 +300,10 @@ class TestSendLadder:
         fake = _FakeLiveClient(ok=True)
         bot.set_client(fake)
         ok, method, reason = await bot.send(_data(sender_username="user1"))
-        assert ok is True and method == "text_only"
+        assert ok is True and method == "username"
         assert len(fake.sent) == 1
-        # الأزرار وصلت للعميل نفسها (بنية build_alert_buttons — v14.9.2)
         row = fake.sent[0][1][0]
-        assert [b["text"] for b in row] == ["عرض الرسالة", "مراسلة"]  # v17.2
-
-    @pytest.mark.asyncio
+        assert [b["text"] for b in row] == ["عرض الرسالة", "مراسلة"]
     async def test_bot_api_failure_client_fallback_success(self):
         """فشل Bot API (غير أزرار) → العميل الحي يسلّم بالأزرار."""
         bot = _FakeAlertBot([(500, {"ok": False, "description": "Bad Gateway"})])
@@ -364,22 +329,19 @@ class TestSendLadder:
 
     @pytest.mark.asyncio
     async def test_button_user_error_with_tme_button_never_text_retries(self):
-        """v17.0.0 (مواصفة الخطوة 4): رفض BUTTON_USER_* → إعادة فورية
-        بالمرشّح التالي من contact_candidates (سلّم موحّد بلا شرط زر tg://)
-        — التنبيه يُسلَّم ولا يضيع."""
+        """v17.9: BUTTON_USER_* rejection -> fallback callback button
+        (exclusive format has no other URL candidate) - alert delivered."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (200, {"ok": True}),
         ])
         ok, method, reason = await bot.send(_data(sender_username="user1"))
         assert ok is True and reason == ""
-        assert len(bot.calls) == 2  # إعادة واحدة عبر Bot API بالمرشّح التالي
+        assert len(bot.calls) == 2
         kb1 = (bot.calls[1]["payload"].get("reply_markup") or {}).get("inline_keyboard", [[]])[0]
-        # v17.1: المرشّح التالي بعد username هو tg://user?id
-        assert any(str(b.get("url")).startswith("tg://user?id=") for b in kb1)
-
-
-# ══ ══ ══ v11.3: فحص كيان اسم المرسل + الإصلاح الذاتي ══ ══ ══
+        assert {"text": "مراسلة",
+                "callback_data": f"contactinfo_{SID}"} in kb1
+        assert all(b.get("url") != f"tg://user?id={SID}" for b in kb1)
 class TestNameEntityHeal:
     """السبب الجذري للشكوى «الاسم غير قابل للنقر»: الخادم يُسقط كيان
     tg://user?id من رسالة البوت حين لا يعرف المرسل — الاسم يصل نصاً.

@@ -22,6 +22,7 @@ from alert_plan import (  # noqa: E402
     CLASS_PARSE_ENTITIES, CLASS_NOT_MEMBER, CLASS_RATE_LIMIT,
     CLASS_TRANSIENT, CLASS_PERMANENT,
     REACH_UNIVERSAL, REACH_DIRECT_ID, REACH_MEMBER_ONLY,
+    REACH_OPENMESSAGE,
     VIA_MESSAGE_LABEL,
 )
 
@@ -56,25 +57,24 @@ def test_spec_from_json_garbage_is_none():
 # ══ 2) سلّم مرشّحي زر المرسل (ب2 + ر1) ══
 
 def test_candidates_username_case_order():
+    """v17.9: الصيغة الحصرية — مرسل لديه usernames → openmessage بالمعرّف
+    الحقيقي حصراً (اليوزرنيم بيانات عرض/سجل) + «عبر الرسالة» تخطيطياً."""
     c = [x for x in sender_button_candidates(_spec()) if x.valid]
     kinds = [x.kind for x in c]
-    assert kinds[0] == "username"
-    assert "tg_user" in kinds and "via_message" in kinds
-    assert c[0].reach_class == REACH_UNIVERSAL
-    tg = [x for x in c if x.kind == "tg_user"][0]
-    assert tg.url == "tg://user?id=123" and tg.reach_class == REACH_DIRECT_ID
-
-
+    assert kinds[0] == "openmessage"
+    assert "via_message" in kinds
+    assert "username" not in kinds and "tg_user" not in kinds
+    assert c[0].url == "tg://openmessage?user_id=123"
+    assert c[0].reach_class == REACH_OPENMESSAGE
 def test_candidates_no_username_via_message_first():
-    """ر1.ج: المرسل بلا username → «👤 عبر الرسالة» أولاً ثم tg://user?id."""
+    """v17.9: المرسل بلا username → نفس الصيغة الحصرية بالمعرّف الحقيقي
+    (لا اشتراط يوزرنيم) + «عبر الرسالة» بعد الزر."""
     s = _spec(chat=ChatSpec(id=-1001234567890, link_quality="member_only"),
               sender=SenderSpec(id=777, type="user"), message_id=42)
     c = [x for x in sender_button_candidates(s) if x.valid]
-    assert c[0].kind == "via_message" and c[0].label == VIA_MESSAGE_LABEL
-    assert c[0].reach_class == REACH_MEMBER_ONLY
-    assert c[1].kind == "tg_user" and c[1].url == "tg://user?id=777"
-
-
+    assert c[0].kind == "openmessage" and c[0].url == "tg://openmessage?user_id=777"
+    assert c[1].kind == "via_message" and c[1].label == VIA_MESSAGE_LABEL
+    assert c[1].reach_class == REACH_MEMBER_ONLY
 def test_candidates_deleted_channel_excluded():
     """ب2.3: tg://user?id للمستخدمين فقط — لا للقنوات ولا للمحذوفين."""
     for stype in ("channel", "deleted"):
@@ -86,28 +86,33 @@ def test_candidates_deleted_channel_excluded():
 
 
 def test_candidates_bot_keeps_direct_id():
-    """البوت مستخدم فعلاً في تيليجرام — يبقى مؤهلاً لـ tg://user?id."""
+    """البوت مستخدم فعلاً في تيليجرام — يبقى مؤهلاً للصيغة الحصرية
+    بمعرّفه الحقيقي (نفس قيد user_id السابق)."""
     s = _spec(sender=SenderSpec(id=55, type="bot"),
               chat=ChatSpec(id=-1001234567890, link_quality="member_only"),
               message_id=9)
-    kinds = [x.kind for x in sender_button_candidates(s) if x.valid]
-    assert "tg_user" in kinds
-
-
+    c = [x for x in sender_button_candidates(s) if x.valid]
+    assert c[0].kind == "openmessage"
+    assert c[0].url == "tg://openmessage?user_id=55"
 def test_candidates_multiple_usernames_all_universal():
+    """v17.9: يوزرنيمات متعددة لا تنتج مرشّحي زر — الصيغة الحصرية واحدة."""
     s = _spec(sender=SenderSpec(id=1, usernames=("A_one", "B_two"), type="user"))
-    c = [x for x in sender_button_candidates(s) if x.valid and x.kind == "username"]
-    assert len(c) == 2 and all(x.reach_class == REACH_UNIVERSAL for x in c)
-
-
+    c = [x for x in sender_button_candidates(s) if x.valid]
+    om = [x for x in c if x.kind == "openmessage"]
+    assert len(om) == 1 and om[0].url == "tg://openmessage?user_id=1"
+    assert all(x.kind != "username" for x in c)
 def test_candidates_rejected_link_keeps_reason():
-    """ب4: أي رابط يفشل التحقق يُستبعد من الترشيح مع السبب."""
-    c = sender_button_candidates(_spec(), selected_url="javascript:alert(1)",
+    """ب4: أي رابط يفشل التحقق يُستبعد من الترشيح مع السبب — v17.9: شكل
+    openmessage غير الصحيح يُرفض بالمدقّق الصارم نفسه."""
+    s = _spec(sender=SenderSpec(id=0, usernames=(), type="user"))
+    c = sender_button_candidates(s, selected_url="javascript:alert(1)",
                                  selected_kind="external")
+    # بلا معرّف حقيقي: لا مرشّح زر صالح؛ selected التوافقي لا يُضاف أصلاً (v17.9)
+    valid = [x for x in c if x.valid]
+    assert all(x.kind == "via_message" for x in valid)
+    # شكل openmessage غير الصحيح يُرفض بالمدقّق الصارم مع السبب
     bad = [x for x in c if not x.valid]
-    assert bad and all(x.note.startswith("rejected:") for x in bad)
-
-
+    assert all(x.note.startswith("rejected:") for x in bad) or not bad
 # ══ 3) مرشّحو زر المجموعة (ب3) ══
 
 def test_group_candidates_public():

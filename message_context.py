@@ -808,17 +808,16 @@ def build_message_link_result(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_contact_action(ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """وسيلة المراسلة — الأولويات (بروتوكول المهلة 4.3) عبر contact_candidates
-    (المصدر الوحيد v17.1 — نفس سلّم زر «مراسلة» في alert_bot):
+    """وسيلة المراسلة — الصيغة الحصرية (v17.9) عبر contact_candidates
+    (المصدر الوحيد — نفس مصدر زر «مراسلة» في alert_bot):
 
-        1. username صالح → t.me/<u>                        kind=username
-        2. مستخدم/بوت بمعرّف → tg://user?id                 kind=tg_user
-           (عبر مسار MTProto-first — Bot API وحده قد يرفضه BUTTON_USER_*)
-        3. مستخدم/بوت بمعرّف → tg://openmessage?user_id     kind=openmessage
-           (البوت يحصل على الزر مثل المستخدم — سلوك المشروع محفوظ)
-        4. قناة/مجموعة/محذوف/بلا هوية → لا زر              kind=none
-        5. الذاكرة السلبية لرفض tg://user تُسقط مرشّحي tg:// كافة
-        6. تعذر التواصل → kind=none + سبب داخلي موجز — لا زر معطل
+        1. مستخدم/بوت بمعرّف حقيقي → tg://openmessage?user_id={USER_ID}
+           kind=openmessage — لا اشتراط يوزرنيم ولا tg://user?id=
+        2. قناة/محذوف/أدمن مجهول/بلا معرّف → لا رابط          kind=none
+           (+ سبب داخلي موجز — لا زر معطل ولا قيم وهمية)
+        3. مسار openmessage محظور (sender_route_health) أو الذاكرة
+           السلبية لرفض الزر → kind=none + سبب — الصيغة الحصرية لا بديل
+           لها، والحالة تُسجَّل.
     """
     out = {"url": None, "kind": "none", "reason_if_none": ""}
     try:
@@ -875,16 +874,15 @@ def build_contact_action(ctx: Dict[str, Any]) -> Dict[str, Any]:
 # كل الأجزاء (زر «مراسلة»، زر «جروب»، الاسم القابل للنقر، رابط الرسالة
 # في النص) تستدعي هذه الدوال حصراً — لا يبني أي ملف آخر رابطاً يدوياً.
 #
-# القواعد الحاكمة (v17.1 — تحديث مواصفة المالك):
-#   * مرشّحو المراسلة سلّم واحد: username نشط صالح (regex الموحد) ←
-#     tg://user?id (يُسلّم عبر مسار MTProto-first القائم — Bot API وحده
-#     يرفضه BUTTON_USER_* فيتقدّم السلّم للمرشّح التالي) ← tg://openmessage
-#     — المحذوف/المخفي/بلا معرّف لا مرشّح له إطلاقاً ([]).
-#   * رفض Bot API لزر المراسلة لا يوقف التنبيه: المرشّح التالي ← حذف زر
-#     المراسلة فقط ← زر callback الاحتياطي.
-#   * رابط القروب/الرسالة يُبنى من chat_id/username/topic_id حصراً — من
-#     عنوان القروب لا يُبنى رابط أبداً. المجموعات القديمة (بلا -100 وبلا
-#     username) وmessage_id غير الصالح → (None, None) ويُحذف الزر.
+# القواعد الحاكمة (v17.9 — الصيغة الحصرية من المالك):
+#   * زر «مراسلة» صيغة واحدة حصرياً: tg://openmessage?user_id={USER_ID}
+#     بمعرّف تيليجرام الحقيقي الموثّق للمرسل — بلا اشتراط يوزرنيم،
+#     وبلا tg://user?id= ولا t.me/{username} في الزر إطلاقاً، وبلا
+#     معرّف BR7 الداخلي ولا قيمة افتراضية — المحذوف/المخفي/بلا معرّف
+#     لا مرشّح له إطلاقاً ([]).
+#   * رفض Bot API لزر المراسلة لا يوقف التنبيه: يُسجّل الرفض في
+#     sender_route_health والذاكرة السلبية ← زر callback الاحتياطي
+#     «مراسلة» مع بقاء زر «عرض الرسالة» كما هو دون أي تعديل.
 # ════════════════════════════════════════════════════════════════════════
 
 _CONTACT_CB_PREFIX = "contactinfo_"   # زر callback الاحتياطي «مراسلة» (خطوة 4)
@@ -997,121 +995,79 @@ def contact_candidates(
     blocked_routes: Any = None,
     facts_usernames: Any = None,
 ) -> List[str]:
-    """══ قائمة مرشّحي زر «مراسلة» بالترتيب (v17.2 — الميزة الإلزامية) ══
+    """قائمة مرشّحي زر «مراسلة» — الصيغة الحصرية من المالك (v17.9).
 
-    يعيد قائمة مرتبة، وأول عنصر يُستخدم للزر — البناء كله عبر الدالة
-    المركزية الوحيدة build_sender_contact_url:
-      1. أول يوزرنيم نشط وصالح (اعتماد usernames النشطة كاملة لا username
-         وحده) → https://t.me/{username}
-      2. sender_id > 0 → tg://user?id={sid} — عبر مسار MTProto-first القائم
-         (العميل الحي يخزّن الزر كما هو؛ Bot API وحده قد يرفضه
-         BUTTON_USER_* فيتقدّم سلّم الإرسال للمرشّح التالي)
-      3. sender_id > 0 → tg://openmessage?user_id={sid} — صيغة غير مضمونة
-         (مواصفة المالك v17.2) — احتياط أخير لا ضمانة
-      4. حساب محذوف / مرسل مخفي (هوية قناة/أدمن مجهول) → [] — لا رابط
-         إطلاقاً؛ وsender_id <= 0 مع بلا يوزرنيم صالح → [] (المواصفة:
-         لا رابط إلا بمعرف صالح أو يوزرنيم صالح — الحالة 3 بيانات ناقصة
-         = لا رابط وهمي ولا معرف افتراضي والسبب يُسجَّل).
+    المواصفة الحصرية (طلب المالك):
+        tg://openmessage?user_id={USER_ID}
+    مثال: tg://openmessage?user_id=265235427
 
-    القائمة هي أيضاً سلّم إعادة الإرسال عند رفض الزر: BUTTON_USER_* →
-    المرشّح التالي ← نُفدت → حذف زر المراسلة فقط ← زر callback الاحتياطي.
+    * {USER_ID} = معرّف تيليجرام الحقيقي الموثّق للمرسل — تُستبدل تلقائياً
+      في الصيغة. لا معرّف BR7 الداخلي ولا قيمة افتراضية ولا يوزرنيم وهمي.
+    * لا يُشترط وجود Username — نفس الصيغة للمرسل الذي لديه يوزرنيم ولمن
+      لا يملك واحداً (اليوزرنيم بيانات عرض/سجل فقط، ليس شرطاً للزر).
+    * حصرياً هذه الصيغة: لا https://t.me/{username} ولا tg://user?id=
+      في زر «مراسلة» إطلاقاً (لا يُستخدم tg://user?id= بدلاً منها).
+    * محذوف/مخفي (هوية قناة/أدمن مجهول) أو sid <= 0 → قائمة فارغة — لا
+      رابط وهمي والسبب يُسجَّل في اللوغ (زر callback الاحتياطي يتكفّل
+      بخيار التواصل في alert_bot عند وجود معرّف مستخدم).
+    * blocked_routes تحتوي "openmessage" (رفض موثّق من الإنتاج عبر
+      sender_route_health) → قائمة فارغة — يتحول الزر callback احتياطياً
+      بدل إرسال زر عُرف برفضه.
 
-    v17.6 (مواصفة المرحلة 2): معاملات اختيارية من حقائق DB
-    (get_contact_facts) — بلا تغيير في التوقيع ولا السلوك القديم عند
-    غيابها:
-      route_order      — ترتيب المسارات الصالحة الآن من facts
-                         (username→user_id→openmessage→callback)،
-                         يُعيد ترتيب السلّم ويستبعد المسارات غير الصالحة.
-      blocked_routes   — مسارات محظورة (فشلان متتاليان في الإنتاج،
-                         sender_route_health) — تُستبعد مرشحوها كلياً.
-      facts_usernames  — الأسماء النشطة الصالحة من sender_usernames
-                         (الأساسي أولاً) — تُدمج قبل usernames الممرّرة.
+    المعاملات usernames/route_order/facts_usernames أُبقيت في التوقيع
+    للتوافق الخلفي مع مستدعي v17.6 — لا تؤثر على الناتج (لا مسار آخر
+    مسموح؛ وجود يوزرنيم لا يغيّر الصيغة ولا يضيف مرشّحاً).
+
+    القائمة أيضاً سلّم إعادة الإرسال عند رفض الزر: BUTTON_USER_* ثم
+    نُفدت المرشّحات → زر callback الاحتياطي «مراسلة» (التنبيه لا يتوقف).
     """
+    # المعاملات محفوظة للتوافق الخلفي فقط — لا مسار username/user_id هنا
+    del usernames, route_order, facts_usernames
     st = str(sender_type or "").strip().lower()
     try:
         sid = int(sender_id or 0)
     except Exception:
         sid = 0
     # المواصفة: محذوف/مخفي → لا مرشّح إطلاقاً (الزر يُحذف) — معرّف القناة
-    # ليس معرّف مستخدم قابل للمراسلة. v17.6: anonymous_admin مثبت صراحة.
+    # ليس معرّف مستخدم قابل للمراسلة (anonymous_admin مثبت صراحة).
     if deleted or st in ("channel", "deleted", "anonymous_admin"):
         return []
 
-    def _extract_names(raw: Any) -> List[str]:
-        names: List[str] = []
-        try:
-            for raw_item in (raw or []):
-                if isinstance(raw_item, str):
-                    u = clean_candidate_username(raw_item)
-                elif isinstance(raw_item, dict):
-                    u = clean_candidate_username(raw_item.get("username"))
-                else:
-                    u = clean_candidate_username(getattr(raw_item, "username", None))
-                if u:
-                    names.append(u)
-        except Exception:
-            pass
-        return names
-
-    # v17.6: الدمج — حقائق DB أولاً (الأساسي نشط صالح) ثم الممرّر، بلا تكرار.
-    _names: List[str] = []
-    for _u in _extract_names(facts_usernames) + _extract_names(usernames):
-        if _u not in _names:
-            _names.append(_u)
-
-    # مرشحو كل مسار (بلا ترتيب بعد) — عبر الدالة المركزية الوحيدة
-    _by_route: Dict[str, List[str]] = {"username": [], "user_id": [], "openmessage": []}
-    for u in _names:
-        # v17.2: البناء عبر الدالة المركزية الوحيدة build_sender_contact_url
-        url = build_sender_contact_url(None, u)
-        if url and url not in _by_route["username"]:
-            _by_route["username"].append(url)
-    # v17.1: tg://user?id مرشّح رسمي — يُسلّم عبر مسار MTProto-first
-    # (Bot API وحده يرفضه BUTTON_USER_* فيتقدّم السلّم للمرشّح التالي).
-    uid = build_sender_contact_url(sid, None)
-    if uid:
-        _by_route["user_id"].append(uid)
-    # tg://openmessage ليست صيغة مضمونة (مواصفة المالك v17.2) — مرشّح
-    # احتياطي أخير فرصةٌ أخيرة، لا تعتمد عليها السلالم كضمانة أبداً
-    # (بمعرّف حقيقي فقط — بلا معرّف لا مرشّح tg:// إطلاقاً).
-    if sid > 0:
-        _by_route["openmessage"].append(f"tg://openmessage?user_id={sid}")
-
-    _blocked = set()
+    _blocked: set = set()
     try:
         _blocked = {str(r or "").strip().lower() for r in (blocked_routes or []) if r}
     except Exception:
         _blocked = set()
-
-    # ══ v17.6: سلّم المسارات من facts عند توفرها ══
-    # مشوّه الأنواع (ليس قائمة/مجموعة) → يُتجاهل ويُعاد السلوك القديم (فشل-آمن)
-    if route_order is not None and not isinstance(route_order, (list, tuple, set, frozenset)):
-        route_order = None
-    if route_order is not None:
-        out: List[str] = []
+    if sid <= 0:
+        # بيانات ناقصة — لا رابط وهمي ولا معرف افتراضي + تسجيل السبب
         try:
-            _order = [str(r or "").strip().lower() for r in (route_order or [])]
+            logger.info(
+                "[CONTACT] no openmessage link | reason=no_valid_sender_id "
+                f"sender_id={sender_id!r} sender_type={st or 'unknown'}"
+            )
         except Exception:
-            _order = []
-        for route in _order:
-            if route in _blocked or route in ("none", "callback"):
-                continue
-            for url in _by_route.get(route, []):
-                if url and url not in out:
-                    out.append(url)
-        return out
+            pass
+        return []
+    if "openmessage" in _blocked:
+        try:
+            logger.info(
+                "[CONTACT] no openmessage link | "
+                f"reason=openmessage_route_blocked sender_id={sid}"
+            )
+        except Exception:
+            pass
+        return []
 
-    # ══ المسار القديم (بلا facts) — نفس السلوك حرفياً + استبعاد المحظور ══
-    out2: List[str] = []
-    if "username" not in _blocked:
-        out2.extend(_by_route["username"])
-    if "user_id" not in _blocked and uid and uid not in out2:
-        out2.append(uid)
-    if "openmessage" not in _blocked and sid > 0:
-        om = f"tg://openmessage?user_id={sid}"
-        if om not in out2:
-            out2.append(om)
-    return out2
+    # الصيغة الحصرية — معرّف تيليجرام الحقيقي يُستبدل تلقائياً
+    url = f"tg://openmessage?user_id={sid}"
+    try:
+        logger.info(
+            "[CONTACT] openmessage link created (exclusive v17.9) | "
+            f"sender_id={sid} route=openmessage"
+        )
+    except Exception:
+        pass
+    return [url]
 
 
 def parse_tme_message_link(link: Any) -> Optional[Dict[str, Any]]:

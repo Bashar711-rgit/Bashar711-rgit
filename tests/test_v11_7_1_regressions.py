@@ -137,29 +137,12 @@ class TestTgUserBlockedMemory:
         assert bot.last_tier == "T2"
 
     @pytest.mark.asyncio
-    async def test_r5b_no_memory_keeps_tg_user_behavior(self):
-        """ضابط: بلا ذاكرت رفض — سلوك tg://user القائم كما هو (زر مراسلة
-        tg://user في اللوحة)."""
-        reset_tg_user_blocked()
-        assert is_tg_user_blocked(SENDER_ID) is False
-        bot = _FakeAlertBot([(200, {"ok": True})])
-        ok, method, _ = await bot.send(
-            _data(sender_username=None, chat_username="sultanu1999"),
-            msg_link="https://t.me/sultanu1999/531011",
-            group_link="https://t.me/sultanu1999",
-        )
-        assert ok is True and method == "mention_button"
-        kb = _buttons_of(bot.calls[0]["payload"])
-        # v17.1: زر المعرّف الأول tg://user?id (مسار MTProto-first)
-        assert any(b.get("url", "").startswith("tg://user?id=") for b in kb)
-
-    @pytest.mark.asyncio
     async def test_r6_exhaustion_marks_memory_next_send_single_call(self):
-        """v17.1: نُفدت مرشّحات URL كلها (رفض BUTTON_USER_* فعلي) يعلّم
-        الذاكرة — التنبيه التالي لنفس المرسل يبدأ بزر callback الاحتياطي
-        من محاولة واحدة حصراً (pre-heal)."""
+        """v17.9: رفض BUTTON_USER_* (مرشّح واحد حصراً) يعلّم الذاكرة —
+        التنبيه التالي لنفس المرسل يبدأ بزر callback الاحتياطي من محاولة
+        واحدة حصراً (pre-heal)."""
+        reset_tg_user_blocked()
         bot = _FakeAlertBot([
-            (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (200, {"ok": True}),
         ], max_retries=5)
@@ -181,8 +164,6 @@ class TestTgUserBlockedMemory:
         assert len(bot.calls) == calls_first + 1
         kb2 = _buttons_of(bot.calls[-1]["payload"])
         assert any(b.get("callback_data", "").startswith("contactinfo_") for b in kb2)
-
-
 # ═══════════════════ r7: عدّ الأزرار الفعلي ════════════════════════════
 class TestEmitAlertLogActualCount:
     @pytest.mark.asyncio

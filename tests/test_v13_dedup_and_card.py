@@ -418,10 +418,10 @@ class TestCardV13:
         assert texts == ["عرض الرسالة", "مراسلة"]  # v17.2 (التخطيط المعتمد)
 
     def test_7_contact_button_linked_to_correct_sender(self):
+        """v17.9: زر «مراسلة» مربوط بالمعرّف الحقيقي للمرسل (الصيغة الحصرية)."""
         built = build_alert_html(_data(sender_username="layan_l9"))
-        contact = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة")  # v17.2
-        assert contact["url"] == "https://t.me/layan_l9"
-
+        contact = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة")
+        assert contact["url"] == f"tg://openmessage?user_id={SENDER_ID}"
     def test_8_view_button_linked_to_correct_source_public(self):
         """v16.5.0: جروب → الرسالة داخل القروب (t.me/{u}/{id})."""
         built = build_alert_html(_data(chat_username="mygroup"))

@@ -162,17 +162,13 @@ class TestBuildSenderContactUrl:
 # ════════════════════════════════════════════════════════════════════════
 
 class TestSingleSourceLadder:
-    def test_ladder_username_first_then_id_then_openmessage(self):
+    def test_ladder_openmessage_exclusive(self):
+        """v17.9: الصيغة الحصرية — بمعرّف حقيقي ومهما وجد يوزرنيم."""
         cands = contact_candidates(SPEC_USERNAME_ID, [SPEC_USERNAME], False)
-        assert cands[0] == f"https://t.me/{SPEC_USERNAME}"
-        assert cands[1] == f"tg://user?id={SPEC_USERNAME_ID}"
-        assert cands[2] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
-
+        assert cands == [f"tg://openmessage?user_id={SPEC_USERNAME_ID}"]
     def test_ladder_id_only(self):
         cands = contact_candidates(SPEC_ID_ONLY, [], False)
-        assert cands[0] == f"tg://user?id={SPEC_ID_ONLY}"
-        assert cands[1] == f"tg://openmessage?user_id={SPEC_ID_ONLY}"
-
+        assert cands == [f"tg://openmessage?user_id={SPEC_ID_ONLY}"]
     def test_ladder_deleted_hidden_channel_empty(self):
         """محذوف/مخفي/هوية قناة → [] — لا مرشح إطلاقاً."""
         assert contact_candidates(SPEC_ID_ONLY, [SPEC_USERNAME], True) == []
@@ -187,25 +183,20 @@ class TestSingleSourceLadder:
         assert contact_candidates(0, ["bad user!"], False) == []
 
     def test_ladder_username_only_without_id(self):
-        """يوزرنيم صالح بلا معرف → رابط t.me فقط (الحالة 1 — المواصفة الجديدة)."""
-        assert contact_candidates(0, [SPEC_USERNAME], False) == \
-            [f"https://t.me/{SPEC_USERNAME}"]
-
+        """v17.9: بلا معرّف تيليجرام حقيقي → لا رابط إطلاقاً (لا يوزرنيم
+        وهمي ولا بديل — الصيغة الحصرية تحتاج المعرّف الحقيقي)."""
+        assert contact_candidates(0, [SPEC_USERNAME], False) == []
     def test_contact_target_uses_central_function(self):
-        """resolve_contact_target يبني المسارات عبر الدالة المركزية."""
+        """resolve_contact_target: selected_url يعكس الزر الفعلي (v17.9:
+        openmessage أولاً) وتبقى الحقول الأخرى بيانات للتوافق واللوج."""
         from contact_target import resolve_contact_target
         t = resolve_contact_target(sender_id=SPEC_ID_ONLY, username=None)
         assert t.user_id_url == f"tg://user?id={SPEC_ID_ONLY}"
-        assert t.selected_url == f"tg://user?id={SPEC_ID_ONLY}"
+        assert t.openmessage_url == f"tg://openmessage?user_id={SPEC_ID_ONLY}"
+        assert t.selected_url == f"tg://openmessage?user_id={SPEC_ID_ONLY}"
         t2 = resolve_contact_target(sender_id=SPEC_USERNAME_ID, username=SPEC_USERNAME)
         assert t2.username_url == f"https://t.me/{SPEC_USERNAME}"
-        assert t2.selected_url == f"https://t.me/{SPEC_USERNAME}"
-
-
-# ════════════════════════════════════════════════════════════════════════
-# 3) الأزرار المعتمدة [ عرض الرسالة ] [ مراسلة ]
-# ════════════════════════════════════════════════════════════════════════
-
+        assert t2.selected_url == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
 class TestMandatoryButtons:
     def test_labels_and_order(self):
         """الترتيب المعتمد: [ عرض الرسالة ] [ مراسلة ]."""
@@ -223,16 +214,15 @@ class TestMandatoryButtons:
             assert btn.get("text") == BTN_CONTACT
 
     def test_case1_contact_url_with_username(self):
-        """مثال المواصفة: مراسلة → https://t.me/NADA_SALEH_AL_ATEEQ2."""
+        """v17.9: مثال الصيغة الحصرية — tg://openmessage?user_id=5852068780
+        (اليوزرنيم ليس شرطاً للزر)."""
         built = build_alert_html(_data())
-        assert _contact_btn(built)["url"] == f"https://t.me/{SPEC_USERNAME}"
-
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
     def test_case2_contact_url_with_id_only(self):
-        """مثال المواصفة: مراسلة → tg://user?id=2046424818."""
+        """v17.9: مثال الصيغة — tg://openmessage?user_id=2046424818."""
         built = build_alert_html(_data(sender_id=SPEC_ID_ONLY,
                                        sender_username=None))
-        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_ID_ONLY}"
-
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_ID_ONLY}"
     def test_case8_no_identity_no_contact_button_no_fake(self):
         """معرف مفقود/غير صالح + بلا يوزرنيم → لا زر مراسلة ولا رابط وهمي."""
         built = build_alert_html(_data(sender_id=0, sender_username=None))
@@ -269,8 +259,9 @@ class TestMandatoryButtons:
         assert row[0][0]["callback_data"] == f"contactinfo_{SPEC_ID_ONLY}"
 
     def test_official_schemes_only(self):
-        """توافق تيليجرام: الروابط الرسمية المدعومة في InlineKeyboardButton فقط
-        (https://t.me لليوزرنيم + tg://user?id للمعرف الرقمي — المواصفة 6)."""
+        """توافق تيليجرام: روابط InlineKeyboardButton الرسمية فقط
+        (v17.9: tg://openmessage?user_id= صيغة «مراسلة» الحصرية +
+        https://t.me لروابط العرض/الرسالة)."""
         for built in (
             build_alert_html(_data()),
             build_alert_html(_data(sender_id=SPEC_ID_ONLY, sender_username=None)),
@@ -279,64 +270,54 @@ class TestMandatoryButtons:
             for b in _row_of(built):
                 u = b.get("url") or ""
                 if u:
-                    assert u.startswith(("https://t.me/", "tg://user?id=")), \
+                    assert u.startswith(
+                        ("https://t.me/", "tg://openmessage?user_id=")), \
                         f"non-official scheme: {u}"
-
-
-# ════════════════════════════════════════════════════════════════════════
-# 4) مصفوفة المرسلين الإلزامية (الحالات 1-10)
-# ════════════════════════════════════════════════════════════════════════
-
 class TestMandatorySenderMatrix:
     def test_case1_sender_with_username_and_id(self):
-        """v17.4: الهوية كلها في الخلفية (button_kwargs + الزر) — النص أصلي حرفي."""
+        """v17.4: الهوية كلها في الخلفية (button_kwargs + الزر) — النص أصلي حرفي.
+        v17.9: زر «مراسلة» بالصيغة الحصرية مهما وجد يوزرنيم."""
         built = build_alert_html(_data())
         assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert f"https://t.me/{SPEC_USERNAME}" not in built["text"]
         assert f"ID {SPEC_USERNAME_ID}" not in built["text"]
         assert built["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
-        assert _contact_btn(built)["url"] == f"https://t.me/{SPEC_USERNAME}"
-
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
     def test_case2_sender_without_username_with_id(self):
         built = build_alert_html(_data(sender_id=SPEC_ID_ONLY,
                                        sender_username=None))
         assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
-        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_ID_ONLY}"
-
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_ID_ONLY}"
     def test_case3_single_char_name(self):
         """اسم حرف واحد — بلا قيم وهمية (v17.4: الاسم لا يُعرض أصلاً)."""
         built = build_alert_html(_data(sender_display="F", sender_username=None))
         assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert "ID " not in _visible(built["text"])
         assert "@None" not in built["text"] and "@Unknown" not in built["text"]
-        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
-
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
     def test_case4_arabic_name(self):
         built = build_alert_html(_data(sender_display="ام تهاني",
                                        sender_username=None))
         assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
-        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
-
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
     def test_case5_english_name(self):
         built = build_alert_html(_data(sender_display="Um Tahani",
                                        sender_username=None))
         assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
-        assert _contact_btn(built)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
-
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
     def test_case6_username_letters_digits_underscore(self):
+        """v17.9: اليوزرنيم بيانات عرض/سجل — لا يغيّر الصيغة الحصرية."""
         for u in ("NADA_SALEH_AL_ATEEQ2", "qiiwuii", "user_99X"):
             built = build_alert_html(_data(sender_username=u))
-            assert _contact_btn(built)["url"] == f"https://t.me/{u}"
-
+            assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
     def test_case7_missing_or_invalid_username(self):
-        """يوزرنيم مفقود/غير صالح → زر tg://user?id — بلا @None/@Unknown."""
+        """يوزرنيم مفقود/غير صالح → نفس الصيغة الحصرية — بلا @None/@Unknown."""
         built = build_alert_html(_data(sender_username=None))
         assert _strip_rtl(built["text"]) == escape_alert_body(SPEC_TEXT)
         assert "@None" not in built["text"]
         built2 = build_alert_html(_data(sender_username="bad user!"))
         assert "@bad user!" not in built2["text"]
-        assert _contact_btn(built2)["url"] == f"tg://user?id={SPEC_USERNAME_ID}"
-
+        assert _contact_btn(built2)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
     def test_case8_missing_or_invalid_id(self):
         built = build_alert_html(_data(sender_id=0, sender_username=None))
         # v17.3: بلا معرف → لا زر مراسلة ولا أي معرف مُختلَق معروض
@@ -344,29 +325,22 @@ class TestMandatorySenderMatrix:
         assert _contact_btn(built) == {}
 
     def test_case9_two_senders_two_links(self):
-        """تنبيهان من شخصين مختلفين → رابطا تواصل مختلفان."""
+        """تنبيهان من شخصين مختلفين → معرّفان حقيقيان مختلفان في الصيغة."""
         b1 = build_alert_html(_data())
         b2 = build_alert_html(_data(sender_id=999887766,
                                     sender_username=None))
-        assert _contact_btn(b1)["url"] == f"https://t.me/{SPEC_USERNAME}"
-        assert _contact_btn(b2)["url"] == "tg://user?id=999887766"
+        assert _contact_btn(b1)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
+        assert _contact_btn(b2)["url"] == "tg://openmessage?user_id=999887766"
         assert _contact_btn(b1)["url"] != _contact_btn(b2)["url"]
-
     def test_case10_same_sender_twice_same_binding(self):
         """تنبيهان من الشخص نفسه → نفس بيانات المرسل الصحيحة في كل تنبيه
         (الربط عبر الخلفية/الأزرار — لا عبر عرض المعرف)."""
         b1 = build_alert_html(_data(message_id=1))
         b2 = build_alert_html(_data(message_id=2))
         assert _contact_btn(b1)["url"] == _contact_btn(b2)["url"]
-        assert _contact_btn(b1)["url"] == f"https://t.me/{SPEC_USERNAME}"
+        assert _contact_btn(b1)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
         assert b1["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
         assert b2["button_kwargs"]["sender_id"] == SPEC_USERNAME_ID
-
-
-# ════════════════════════════════════════════════════════════════════════
-# 5) هوية المرسل محفوظة ومعروضة + سطر المحادثة + بلا قيم وهمية
-# ════════════════════════════════════════════════════════════════════════
-
 class TestSenderIdentityPreserved:
     def test_card_shows_name_username_id_link_chat(self):
         """حفظ داخلي كامل: الاسم + Username + المعرفات + رابط الرسالة —
@@ -398,15 +372,14 @@ class TestSenderIdentityPreserved:
 
     def test_name_clickable_with_valid_link(self):
         """v17.4: بلا مرساة اسم في النص — الوصول للمرسل عبر زر «مراسلة»
-        الصحيح لكل تنبيه (t.me/yوزرنيم أو tg://user?id)."""
+        بالصيغة الحصرية لكل تنبيه (tg://openmessage?user_id بالمعرّف الحقيقي)."""
         built = build_alert_html(_data())
         assert "<a " not in built["text"]
-        assert _contact_btn(built)["url"] == f"https://t.me/{SPEC_USERNAME}"
+        assert _contact_btn(built)["url"] == f"tg://openmessage?user_id={SPEC_USERNAME_ID}"
         built2 = build_alert_html(_data(sender_id=SPEC_ID_ONLY,
                                         sender_username=None))
         assert "<a " not in built2["text"]
-        assert _contact_btn(built2)["url"] == f"tg://user?id={SPEC_ID_ONLY}"
-
+        assert _contact_btn(built2)["url"] == f"tg://openmessage?user_id={SPEC_ID_ONLY}"
     def test_entity_pack_same_header_and_chat_line(self):
         """مسار MTProto الاحتياطي: نفس النص الأدنى (v17.4) — المعرفات
         كلها بالخلفية ولا شيء يُعرض."""

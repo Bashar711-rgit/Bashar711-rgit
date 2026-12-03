@@ -127,13 +127,14 @@ def test_realtime_resolve_fills_username_and_writes_db():
             f = data.get("_v176_contact_facts") or {}
             assert "fresh_user7" in (f.get("usernames") or [])
             assert f.get("reachability") == "username"
-            # سلّم المرشحين يبدأ برابط t.me (ضمان الفتح لأي ناقر)
+            # v17.9: الصيغة الحصرية — الحل اللحظي يثري السجل فقط؛ زر
+            # «مراسلة» يبقى openmessage بالمعرّف الحقيقي بلا اشتراط يوزرنيم
             cands = contact_candidates(
                 4100, data.get("sender_usernames"), False, sender_type="user",
                 route_order=f.get("route_order"), blocked_routes=f.get("blocked_routes"),
                 facts_usernames=f.get("usernames"),
             )
-            assert cands and cands[0] == "https://t.me/fresh_user7"
+            assert cands == ["tg://openmessage?user_id=4100"]
         finally:
             await db.close()
     asyncio.run(go())

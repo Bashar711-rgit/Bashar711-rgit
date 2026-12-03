@@ -55,32 +55,37 @@ async def _open():
 # ═══════════ (1) الترتيب الجديد للمرشحين مع facts وحظر المسارات ═══════════
 
 def test_candidate_order_with_facts_and_blocks():
+    # v17.9: الصيغة الحصرية — facts/route_order لا يضيفان مساراً آخر؛
+    # حظر openmessage الموثّق → لا مرشّح (يتحول الزر callback احتياطياً)
     cands = contact_candidates(
         777, ["live_old"], False, sender_type="user",
         route_order=["username", "user_id", "openmessage"],
         blocked_routes=["openmessage"],
         facts_usernames=["fresh_nm1"],
     )
-    # facts الأساسي أولاً ثم الممرّر، ثم tg://user — والمحظور مستبعد
-    assert cands[0].startswith("https://t.me/fresh_nm1")
-    assert "https://t.me/live_old" in cands
-    assert any(c.startswith("tg://user?id=777") for c in cands)
-    assert not any(c.startswith("tg://openmessage") for c in cands)
+    assert cands == []
+
+    cands2 = contact_candidates(
+        777, ["live_old"], False, sender_type="user",
+        route_order=["username", "user_id", "openmessage"],
+        facts_usernames=["fresh_nm1"],
+    )
+    assert cands2 == ["tg://openmessage?user_id=777"]
 
 
 def test_candidate_order_respects_route_order():
+    # v17.9: route_order معلمة توافق — الناتج الصيغة الحصرية فقط
     cands = contact_candidates(
         778, [], False, sender_type="user",
         route_order=["openmessage", "user_id"],
     )
-    assert cands == ["tg://openmessage?user_id=778", "tg://user?id=778"]
+    assert cands == ["tg://openmessage?user_id=778"]
 
 
 def test_candidates_legacy_behavior_unchanged_without_facts():
+    # v17.9: بلا facts — نفس الصيغة الحصرية (اليوزرنيم ليس شرطاً ولا مساراً)
     cands = contact_candidates(779, ["legacy_nm"], False, sender_type="")
-    assert cands == [
-        "https://t.me/legacy_nm", "tg://user?id=779", "tg://openmessage?user_id=779",
-    ]
+    assert cands == ["tg://openmessage?user_id=779"]
 
 
 def test_candidates_hidden_and_invalid_excluded():
@@ -274,12 +279,12 @@ def test_db_failure_never_stops_alert_paths():
 
 def test_broken_facts_do_not_break_builders():
     # facts مشوّهة الأنواع (من استثناء/تلف) — البنّاءان يعيدان سلوكاً سليماً
+    # v17.9: الصيغة الحصرية لا تتأثر بجودة facts إطلاقاً
     cands = contact_candidates(
         1300, ["ok_nm123"], False, sender_type="user",
         route_order="garbage", blocked_routes=77, facts_usernames=99,
     )
-    assert cands == ["https://t.me/ok_nm123", "tg://user?id=1300",
-                     "tg://openmessage?user_id=1300"]
+    assert cands == ["tg://openmessage?user_id=1300"]
     primary, fb = build_group_urls(
         {}, -1001234567890, {"message_id": 5}, link_facts="garbage",
     )

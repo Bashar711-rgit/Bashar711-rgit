@@ -253,14 +253,14 @@ class TestCardBothAnchorsLinked:
 
     def test_username_header_is_linked(self):
         """v17.4 (القالب الأدنى): بلا ترويسة اسم في النص إطلاقاً — الهوية
-        في الخلفية (contact_method/Aزر «مراسلة») والنص أصلي حرفي."""
+        في الخلفية (contact_method/زر «مراسلة») والنص أصلي حرفي.
+        v17.9: زر «مراسلة» بالصيغة الحصرية بالمعرّف الحقيقي."""
         built = self._build()
         assert _strip_rtl(built["text"]) == "ابي اذاكار اللي يجبي مقالي وشو it232"
         assert "<a " not in built["text"]
         assert built["contact_method"] == "username"
         contact = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة")
-        assert contact["url"] == "https://t.me/l8i18l"
-
+        assert contact["url"] == "tg://openmessage?user_id=555000111"
     def test_plain_text_layout_v14_9_3(self):
         # البنية الحرفية v17.4: النص الأصلي حرفياً — بلا أي سطور أخرى
         built = self._build()
@@ -272,13 +272,13 @@ class TestCardBothAnchorsLinked:
         assert "رابط الرساله :" not in plain
 
     def test_no_username_keeps_plain_suffix(self):
+        """v17.9: بلا username → النص الأصلي حرفياً + زر «مراسلة» بالصيغة
+        الحصرية بالمعرّف الحقيقي."""
         built = self._build(sender_username=None)
-        # v17.4: بلا username → النص الأصلي حرفياً + زر tg://user?id
         assert _strip_rtl(built["text"]) == "ابي اذاكار اللي يجبي مقالي وشو it232"
         assert "— @" not in built["text"]
         contact = next(b for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة")
-        assert contact["url"] == f"tg://user?id=555000111"
-
+        assert contact["url"] == "tg://openmessage?user_id=555000111"
     def test_linked_suffix_helper_rejects_bad_urls(self):
         from contact_target import build_username_suffix_linked
         assert build_username_suffix_linked("user_ok", "https://t.me/user_ok") != ""

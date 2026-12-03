@@ -412,7 +412,7 @@ class TestFrozenBuilderIntegration:
     async def test_alert_from_enriched_chat_info(self, monitor):
         """التنبيه النهائي من بيانات مُحلّى — الصيغة الدنيا v17.4: النص الأصلي
         حرفياً — بلا ترويسة ولا تسميات ولا سطر رابط — والهوية/الروابط في
-        الخلفية والأزرار."""
+        الخلفية والأزرار. v17.9: زر «مراسلة» بالصيغة الحصرية بالمعرّف الحقيقي."""
         sender = {"id": 777000111, "display": "أحمد", "username": "ahmed_99", "access_hash": None}
         chat = {"entity": None, "title": "مجموعة الطلاب", "id": -1001234567890,
                 "message_id": 789, "username": "mygroup",
@@ -423,28 +423,24 @@ class TestFrozenBuilderIntegration:
         assert '💬' not in alert and '<blockquote>' not in alert
         assert '👤' not in alert and "ahmed_99" not in alert
         assert 'https://t.me/mygroup/789' not in alert  # الرابط في الزر حصراً
-        # v17.2: نفس اللوحة لكل المسارات — [ عرض الرسالة ] [ مراسلة ]
+        # v17.2 + v17.9: [ عرض الرسالة ] [ مراسلة بالصيغة الحصرية ]
         assert buttons == [[
             {"text": "عرض الرسالة", "url": "https://t.me/mygroup/789"},
-            {"text": "مراسلة", "url": "https://t.me/ahmed_99"},
+            {"text": "مراسلة", "url": "tg://openmessage?user_id=777000111"},
         ]]
-
     async def test_no_username_uses_recovered_db_username(self, monitor):
-        """مرسل بلا username في الحدث لكن له اسم محفوظ → زر «مراسلة»
-        برابط t.me العالمي (v17.4 — الهوية في الخلفية/الأزرار)."""
+        """مرسل بلا username في الحدث لكن له اسم محفوظ → اليوزرنيم المستعاد
+        بيانات سجل فقط؛ زر «مراسلة» بالصيغة الحصرية بالمعرّف الحقيقي (v17.9)."""
         sender = {"id": 777000111, "display": "سارة", "username": "recovered_user", "access_hash": None}
         chat = {"entity": None, "title": None, "id": -1001234567890,
                 "message_id": 456, "username": None,
                 "group_link": "https://t.me/c/1234567890", "msg_link": "https://t.me/c/1234567890/456"}
         alert, buttons = monitor._build_alert(sender, chat, "ك", "نص", {"msg_hash": "h2"})
-        # v17.4: النص الأصلي حرفياً + زر «مراسلة» باليوزرنيم المستعاد
         assert _strip_rtl(alert) == "نص"
         assert buttons == [[
             {"text": "عرض الرسالة", "url": "https://t.me/c/1234567890/456"},
-            {"text": "مراسلة", "url": "https://t.me/recovered_user"},
+            {"text": "مراسلة", "url": "tg://openmessage?user_id=777000111"},
         ]]
-
-
 # ═══════════════════════════════════════════════════════════════════════════
 # 7) قناة الإثراء في خط المعالجة — username مفقود → استعلام DB
 # ═══════════════════════════════════════════════════════════════════════════
@@ -546,7 +542,7 @@ class TestSpecScenarios:
             sender = {"id": 777000111, "display": "خالد", "username": None, "access_hash": None}
             alert, buttons = monitor._build_alert(sender, chat, "ك", "ن", {"msg_hash": "h3"})
             assert _strip_rtl(alert) == "ن"  # v17.4: النص الأصلي حرفياً
-            assert "tg://user?id=777000111" in [b["url"] for row in buttons for b in row]
+            assert "tg://openmessage?user_id=777000111" in [b["url"] for row in buttons for b in row]
         finally:
             _restore()
 
@@ -825,7 +821,8 @@ class TestHardenSenderAnchor:
 
     def test_integration_build_alert_no_username(self, monitor):
         """تكامل مع البانِر المجمد: harden_sender_anchor عدي التأثير على
-        القالب الأدنى (v17.4 — بلا مرساة في النص؛ النقر في الأزرار)."""
+        القالب الأدنى (v17.4 — بلا مرساة في النص؛ النقر في الأزرار).
+        v17.9: زر «مراسلة» بالصيغة الحصرية بالمعرّف الحقيقي."""
         sender = {"id": 777000111, "display": "سارة", "username": None, "access_hash": None}
         chat = {"entity": None, "title": "ق", "id": -1001234567890, "message_id": 456,
                 "username": None, "group_link": "https://t.me/c/1234567890",
@@ -834,10 +831,8 @@ class TestHardenSenderAnchor:
         assert _strip_rtl(alert) == "نص"                                  # v17.4: النص الأصلي حرفياً
         hardened = harden_sender_anchor(alert, 777000111, chat["msg_link"])
         assert hardened == alert  # بلا مرساة → جراحة نصية عدي التأثير
-        # الوصول للمرسل عبر زر «مراسلة» tg://user?id (الخلفية)
-        assert "tg://user?id=777000111" in [b["url"] for row in buttons for b in row]
-
-
+        # الوصول للمرسل عبر زر «مراسلة» بالصيغة الحصرية (الخلفية)
+        assert "tg://openmessage?user_id=777000111" in [b["url"] for row in buttons for b in row]
 # ═══════════════════════════════════════════════════════════════════════════
 # 11) v10.6 — سلّم زر «مراسلة»: كل نقرة تصل لمكان حقيقي
 # ═══════════════════════════════════════════════════════════════════════════

@@ -329,16 +329,18 @@ def sender_button_candidates(
     selected_url: Optional[str] = None,
     selected_kind: str = "",
 ) -> List[ButtonCandidate]:
-    """سلّم مرشّحي زر «مراسلة» بالترتيب (مواصفة §3 ب2 كما صححها §4 ر1):
+    """سلّم مرشّحي زر «مراسلة» — الصيغة الحصرية (v17.9 — مواصفة المالك):
 
-    * مرسل له username: username… (universal) ← selected_url (حسب نوعه)
-      ← tg://user?id (direct_id، للمستخدمين فقط) ← «👤 عبر الرسالة».
-    * مرسل بلا username (ر1.ج): «👤 عبر الرسالة» أولاً (إن وُجد رابط
-      الرسالة) ثم tg://user?id ثم selected_url المتبقي.
-    * بند ب2.4 (InputKeyboardButtonUserProfile) حُذف من النطاق بند ر1.د
-      (access_hash خاص بالجلسة — قيمة حساب المراقبة لا تصلح لجلسة البوت).
+    * صيغة واحدة حصراً للمرسل مستخدم حقيقي:
+          tg://openmessage?user_id={USER_ID}
+      بالمعرّف الحقيقي الموثّق — بلا اشتراط يوزرنيم، وبلا tg://user?id=
+      وبلا t.me/{username} في زر «مراسلة» إطلاقاً، وبلا معرّف BR7 الداخلي.
+      (selected_url/selected_kind معلما توافق خلفيان — لا يضيفان مرشّحاً.)
+    * «👤 عبر الرسالة» يبقى مرشّحاً تخطيطياً مستقلاً بتسميته الخاصة (ليس
+      زر «مراسلة») كما كان — بلا تغيير.
     * كل مرشّح يمر على المدقّق الصارم — الفاشل يُستبعد مع سببه في note.
     """
+    del selected_url, selected_kind
     cands: List[ButtonCandidate] = []
 
     def _add(url: Optional[str], label: str, reach: str, kind: str, note: str = "") -> None:
@@ -352,53 +354,20 @@ def sender_button_candidates(
             return
         cands.append(ButtonCandidate(url=u, label=label, reach_class=reach, kind=kind, note=note))
 
-    usernames: List[str] = []
-    seen: set = set()
-    for u in (spec.sender.usernames or ()):
-        cu = clean_candidate_username(u)
-        if cu and cu not in seen and _PLAN_USERNAME_RE.match(cu):
-            seen.add(cu)
-            usernames.append(cu)
-
     sender_is_user = (
         int(spec.sender.id or 0) > 0
         and (spec.sender.type or "").lower() not in _NON_USER_SENDER_TYPES
     )
-    tg_user_url = (
-        f"tg://user?id={int(spec.sender.id)}" if sender_is_user else None
+    # v17.9: مراسلة = openmessage حصراً بمعرّف تيليجرام الحقيقي (المعرّف
+    # نفسه يُستبدل تلقائياً في الصيغة) — المحذوف/القناة/بلا معرّف لا مرشّح.
+    om_url = (
+        f"tg://openmessage?user_id={int(spec.sender.id)}" if sender_is_user else None
     )
+    _add(om_url, CONTACT_LABEL, REACH_OPENMESSAGE, "openmessage")
+
     msg_url, msg_reach = message_link_for(spec)
-
-    if usernames:
-        for u in usernames:
-            _add(f"https://t.me/{u}", CONTACT_LABEL, REACH_UNIVERSAL, "username")
-        if selected_url:
-            reach = {
-                "username": REACH_UNIVERSAL,
-                "user_id": REACH_DIRECT_ID,
-                "openmessage": REACH_OPENMESSAGE,
-                "phone": REACH_PHONE,
-            }.get(selected_kind, REACH_UNIVERSAL)
-            _add(selected_url, CONTACT_LABEL, reach, "selected")
-        if tg_user_url and not any(c.kind == "selected" and c.url == tg_user_url for c in cands):
-            _add(tg_user_url, CONTACT_LABEL, REACH_DIRECT_ID, "tg_user")
-        if msg_url:
-            _add(msg_url, VIA_MESSAGE_LABEL, msg_reach, "via_message")
-        return cands
-
-    # بلا username — ر1.ج: «👤 عبر الرسالة» أولاً ثم tg://user?id ثانياً
     if msg_url:
         _add(msg_url, VIA_MESSAGE_LABEL, msg_reach, "via_message")
-    if tg_user_url:
-        _add(tg_user_url, CONTACT_LABEL, REACH_DIRECT_ID, "tg_user")
-    if selected_url and not any(c.url == str(selected_url).strip() for c in cands):
-        reach = {
-            "username": REACH_UNIVERSAL,
-            "user_id": REACH_DIRECT_ID,
-            "openmessage": REACH_OPENMESSAGE,
-            "phone": REACH_PHONE,
-        }.get(selected_kind, REACH_UNIVERSAL)
-        _add(selected_url, CONTACT_LABEL, reach, "selected")
     return cands
 
 

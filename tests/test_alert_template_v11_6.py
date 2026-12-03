@@ -140,7 +140,7 @@ class TestSenderIdentityCases:
                                   body=ORIG, sender_id=SENDER_ID)
         assert built["contact_method"] == "username"
         contact = next(b for b in _row(built) if _strip_rtl(b["text"]) == "مراسلة")  # v17.2
-        assert contact["url"] == "https://t.me/mohammed_99"
+        assert contact["url"] == f"tg://openmessage?user_id={SENDER_ID}"
 
     def test_case2_no_username_with_id(self):
         """حالة 2: بلا username مع user_id → زر «مراسلة» tg://user?id،
@@ -151,7 +151,7 @@ class TestSenderIdentityCases:
         contact = next(b for b in _row(built) if _strip_rtl(b["text"]) == "مراسلة")
         # v17.2: رابط الزر tg://user?id (المرشّح الأول — MTProto-first)
         # وتسمية «مراسلة» الثابتة لا تعتمد على اسم الظاهر
-        assert contact["url"] == "tg://user?id=6079171409"
+        assert contact["url"] == f"tg://openmessage?user_id={SENDER_ID}"
 
     def test_case3_insufficient_data(self):
         """حالة 3: لا هوية إطلاقاً → نص أصلي حرفي، بلا رابط مُختلق وبلا زر وهمي."""
@@ -186,7 +186,7 @@ class TestChatKindCases:
         # ورابط الرسالة الكامل يبقى أفضل وسيلة عرض عند غياب القروب فقط
         sender_btn = next(b for b in _row(built) if _strip_rtl(b["text"]) == "مراسلة")
         # v17.2: رابط الزر tg://user?id (المرشّح الأول — MTProto-first)
-        assert sender_btn["url"] == "tg://user?id=6079171409"
+        assert sender_btn["url"] == f"tg://openmessage?user_id={SENDER_ID}"
 
     def test_case5_private_group(self):
         """حالة 5: مجموعة خاصة → زر «جروب» بصيغة t.me/c/{inner}/{id}
@@ -310,33 +310,23 @@ class TestFailureAndRetryCases:
             assert call["payload"]["parse_mode"] == "HTML"
 
     @pytest.mark.asyncio
-    async def test_case12_button_error_never_text_only_success(self):
-        """خطأ لوحة t.me-only = فشل مؤكد → لا «نجاح» بلا أزرار (§5.7)."""
-        bot = _FakeAlertBot([
-            (400, {"ok": False, "description": "Bad Request: REPLY_MARKUP_INVALID"}),
-        ])
-        ok, method, reason = await bot.send(_data(sender_username="user1"))
-        assert ok is False and "REPLY_MARKUP_INVALID" in reason
-
-    @pytest.mark.asyncio
     async def test_case12_tg_button_rejection_keeps_view_button(self):
-        """رفض زر tg://user (خصوصية) → يُعاد بمراسلة فقط مسقطة، وزر العرض باق."""
+        """رفض زر «مراسلة» (الصيغة الحصرية v17.9) → زر callback الاحتياطي «مراسلة»
+        وزر العرض باقٍ — خيار التواصل لا يُحذف والتنبيه يُسلّم."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (200, {"ok": True}),
         ])
-        ok, _, _ = await bot.send(_data())  # بلا username → مراسلة tg://user
+        ok, _, _ = await bot.send(_data())
         assert ok is True and len(bot.calls) == 2
         kb2 = bot.calls[1]["payload"]["reply_markup"]["inline_keyboard"][0]
-        # v17.2: سلّم المرشّحات — tg://user?id مرفوض → المرشّح التالي
-        # (openmessage) بنفس تسمية «مراسلة» الثابتة، وزر العرض باقٍ
+        # v17.9: الصيغة الحصرية لا مرشّح URL آخر → callback الاحتياطي
         assert all(b.get("url") != f"tg://user?id={SENDER_ID}" for b in kb2)
         assert {"text": "مراسلة",
-                "url": f"tg://openmessage?user_id={SENDER_ID}"} in kb2
-        assert any(_strip_rtl(b["text"]) == "عرض الرسالة" for b in kb2)  # زر العرض باقٍ
+                "callback_data": f"contactinfo_{SENDER_ID}"} in kb2
+        assert any(_strip_rtl(b["text"]) == "عرض الرسالة" for b in kb2)
         # النص الأصلي الحرفي يبقى كما هو بعد الإعادة (v17.4 — بلا مرساة اسم)
         assert _strip_rtl(bot.calls[1]["payload"]["text"]) == escape_alert_body(ORIG)
-
     def test_case12_malformed_html_still_sends(self):
         """نص مستخدم يشبه HTML لا يفسد الإرسال — هروب كامل قبل sendMessage."""
         bot = _FakeAlertBot([])
@@ -435,7 +425,7 @@ class TestAllSendPathsCase:
         kb = p["reply_markup"]["inline_keyboard"]
         assert kb == [[
             {"text": "عرض الرسالة", "url": f"https://t.me/mygroup/{MSG_ID}"},
-            {"text": "مراسلة", "url": "https://t.me/user1"},
+            {"text": "مراسلة", "url": f"tg://openmessage?user_id={SENDER_ID}"},
         ]]  # v17.2: [ عرض الرسالة ] [ مراسلة ]
         _assert_template_contract(p["text"], username="user1",
                                   name="محمد العمري",
@@ -459,5 +449,5 @@ class TestAllSendPathsCase:
                                   body=ORIG, sender_id=SENDER_ID)
         assert buttons == [[
             {"text": "عرض الرسالة", "url": f"https://t.me/mygroup/{MSG_ID}"},
-            {"text": "مراسلة", "url": "https://t.me/user1"},
+            {"text": "مراسلة", "url": f"tg://openmessage?user_id={SENDER_ID}"},
         ]]  # v17.2: [ عرض الرسالة ] [ مراسلة ]

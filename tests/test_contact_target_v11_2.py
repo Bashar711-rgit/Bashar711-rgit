@@ -75,65 +75,66 @@ def _data(**kw) -> Dict[str, Any]:
 # ContactTarget — التجريد والمحلل المركزي (spec #4–#8, #17, #18)
 # ═══════════════════════════════════════════════════════════════════════
 
+@pytest.fixture(autouse=True)
+def _clean_tg_memory():
+    """v17.9: ذاكرة رفض زر «مراسلة» RAM-level تُصفَّر بين الاختبارات —
+    عزل تام (رفض اختبار لا يسمّم اختبارات لاحقة لنفس المرسل)."""
+    from message_context import reset_tg_user_blocked as _reset
+    _reset()
+    yield
+    _reset()
+
+
 class TestContactTargetCore:
     def test_username_url_strips_at(self):
-        """spec #4: @iesk1 → https://t.me/iesk1 (الـ@ تُزال)."""
+        """spec #4: @iesk1 → https://t.me/iesk1 (الـ@ تُزال) — بيانات عرض/لوج.
+        v17.9: الاختيار openmessage أولاً (الصيغة الحصرية للزر)."""
         t = resolve_contact_target(sender_id=123456789, username="@iesk1")
         assert t.username == "iesk1"
         assert t.username_url == "https://t.me/iesk1"
         assert t.user_id_url == "tg://user?id=123456789"
         assert t.openmessage_url == "tg://openmessage?user_id=123456789"
-        # الاختيار: username يفوز
-        assert t.selected_url == "https://t.me/iesk1"
-        assert t.target_type == "username"
+        # الاختيار (v17.9): openmessage هو الزر الفعلي — username ليس شرطاً
+        assert t.selected_url == "tg://openmessage?user_id=123456789"
+        assert t.target_type == "openmessage"
         assert t.resolution_status == "resolved"
-
     def test_user_id_fallback_primary(self):
-        """v14.7.0 spec #8: بلا username → tg://user?id هو الـfallback المختار
-        (مخطط موثّق تدعمه كل العملاء حين تعرف الهوية — بدل openmessage
-        الديسكتوب-فقط الذي كان ميتاً على الجوال). رفض Bot API لخصوصية
-        مُعالَج بسلامة (إعادة بلا زر مراسلة + ذاكرة سلبية + رابط اسم
-        يتحول لرابط الرسالة المصدر)."""
+        """v17.9: بلا username → الزر الفعلي openmessage بالمعرّف الحقيقي
+        (الصيغة الحصرية — لا اشتراط يوزرنيم ولا tg://user?id= بدلاً منها)."""
         t = resolve_contact_target(sender_id=SENDER_ID)
         assert t.username is None
         assert t.user_id_url == f"tg://user?id={SENDER_ID}"
         assert t.openmessage_url == f"tg://openmessage?user_id={SENDER_ID}"
-        assert t.selected_url == f"tg://user?id={SENDER_ID}"
-        assert t.target_type == "user_id"
+        assert t.selected_url == f"tg://openmessage?user_id={SENDER_ID}"
+        assert t.target_type == "openmessage"
         assert t.reachable is True
-
-    def test_openmessage_kept_internal_after_user_id(self):
-        """v14.7.0: user_id يُختار قبل openmessage — openmessage يبقى
-        محفوظاً داخلياً (احتياط أخير — ديسكتوب فقط)."""
+    def test_openmessage_selected_exclusive(self):
+        """v17.9: openmessage هو الزر الفعلي — الصيغة الحصرية من المالك."""
         t = resolve_contact_target(sender_id=SENDER_ID)
-        assert t.openmessage_url  # محفوظ داخلياً (لا يُختار هنا)
-        assert t.target_type == "user_id"
-        assert t.selected_url == t.user_id_url
-
+        assert t.openmessage_url
+        assert t.target_type == "openmessage"
+        assert t.selected_url == t.openmessage_url
     def test_phone_url_never_selected_user_id_wins(self):
         """v16.5.0 (شكوى المالك: «الزر لا يوصلني إلى المحادثة مع الشخص»):
         https://t.me/+{digits} تصادم شكلي مع رابط الدعوة t.me/+{hash} —
-        تيليجرام يعالجه كدعوة فاشلة («رابط دعوة غير صالح»/لا شيء) = زر
-        ميت. الحقل يُبنى للتوافق/اللوج فقط ولا يُختار أبداً؛ tg://user?id
-        هو المسار البديل الفعلي (يعمل لدى من يشترك مع المرسل بمجموعة)."""
+        الحقل يُبنى للتوافق/اللوج فقط ولا يُختار أبداً؛ v17.9: المسار الفعلي
+        openmessage بالمعرّف الحقيقي (الصيغة الحصرية)."""
         t = resolve_contact_target(sender_id=SENDER_ID, phone="+966500000000")
         assert t.phone_url == "https://t.me/+966500000000"  # محفوظ للتوافق فقط
-        assert t.selected_url == f"tg://user?id={SENDER_ID}"  # المسار الفعلي
-        assert t.target_type == "user_id"
+        assert t.selected_url == f"tg://openmessage?user_id={SENDER_ID}"
+        assert t.target_type == "openmessage"
         assert t.target_type != "phone"
-
     def test_temporary_link_never_selected(self):
         """v14.7.0: temporary_link لا يدخل سلسلة الاختيار أبداً — الطلب
-        كان يرفع TypeError في Telethon 1.45 (77/77 فشل) والرابط الناتج
-        (لو نجح) يعود لحساب المراقب لا للمرسل."""
+        كان يرفع TypeError في Telethon 1.45 (77/77 فشل). v17.9: الفعلي
+        openmessage بالمعرّف الحقيقي."""
         t = resolve_contact_target(
             sender_id=SENDER_ID,
             temporary_link_url="https://t.me/+fakeToken",
         )
         assert t.temporary_link_url == "https://t.me/+fakeToken"  # محفوظ للتوافق
-        assert t.selected_url == f"tg://user?id={SENDER_ID}"
-        assert t.target_type == "user_id"
-
+        assert t.selected_url == f"tg://openmessage?user_id={SENDER_ID}"
+        assert t.target_type == "openmessage"
     def test_sender_type_none_with_sid_is_assumed_user(self):
         """الحالة الحرجة: كيان غائب (sender_type=none) مع sender_id موجودة
         → assumed_user — إسقاط tg://user هنا يعيد الشكوى الأصلية."""
@@ -209,19 +210,18 @@ class TestClickableName:
         assert "https://t.me" not in built["text"]
 
     def test_both_targets_share_selected_url(self):
-        """v17.1 (تحديث المالك): زر «مراسلة» = tg://user?id (المرشّح الأول —
-        يسلّمه مسار MTProto-first) من نفس ContactTarget — لا روابط مُختلقة.
-        v17.4: بلا مرساة اسم في النص — الهدف والزر هما مصدر النقر."""
+        """v17.9: زر «مراسلة» = الصيغة الحصرية openmessage بالمعرّف الحقيقي
+        من نفس بيانات المرسل — لا روابط مُختلقة. v17.4: بلا مرساة اسم في
+        النص — الهدف والزر هما مصدر النقر."""
         built = build_alert_html(_data())
         t = built["contact_target"]
-        assert t.user_id_url == f"tg://user?id={SENDER_ID}"
-        assert t.selected_url == t.user_id_url
+        assert t.openmessage_url == f"tg://openmessage?user_id={SENDER_ID}"
+        assert t.selected_url == t.openmessage_url
         # v17.2: زر «مراسلة» بتسمية ثابتة (لا يعتمد على اسم الظاهر)
         button_url = next(
             b["url"] for b in built["buttons"][0] if _strip_rtl(b["text"]) == "مراسلة"
         )
-        assert button_url == f"tg://user?id={SENDER_ID}"
-
+        assert button_url == f"tg://openmessage?user_id={SENDER_ID}"
     def test_entity_pack_utf16_offsets(self):
         """v17.4: حزمة الكيانات بلا كيانات — النص الأصلي الحرفي (مُهرَّب) —
         النقر من الأزرار المرفقة لا من مرساة نصية."""
@@ -275,20 +275,19 @@ class TestClickableName:
 
 class TestContactButton:
     def test_button_without_username_via_user_id(self):
-        """spec #15 المحدّد (v14.9.3) بمواصفة v17.1 (تحديث المالك): username=None
-        لكن user_id → زر المرسل باسم الظاهر «نواف محمد» برابط tg://user?id
-        (المرشّح الأول — يسلّمه مسار MTProto-first). «مراسلة» (callback)
-        فقط للمحذوف/بلا مرشّحات."""
+        """v17.9: username=None لكن معرّف حقيقي → زر «مراسلة» بالصيغة
+        الحصرية tg://openmessage?user_id (لا اشتراط يوزرنيم). «مراسلة»
+        (callback) فقط للمحذوف/بلا معرّف/عند رفض الزر."""
         built = build_alert_html(_data())
         row = built["buttons"][0]
-        # v17.2: تسمية «مراسلة» ثابتة — الرابط tg://user?id (MTProto-first)
-        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in row
-
+        assert {"text": "مراسلة",
+                "url": f"tg://openmessage?user_id={SENDER_ID}"} in row
     def test_button_with_username(self):
+        """v17.9: حتى مع وجود Username — الزر openmessage حصراً."""
         built = build_alert_html(_data(sender_username="@iesk1"))
         row = built["buttons"][0]
-        assert {"text": "مراسلة", "url": "https://t.me/iesk1"} in row  # v17.2
-
+        assert {"text": "مراسلة",
+                "url": f"tg://openmessage?user_id={SENDER_ID}"} in row
     def test_channel_gets_no_contact_button(self):
         """spec #18: قناة بلا username → لا زر مراسلة (لا روابط وهمية)."""
         built = build_alert_html(_data(sender_id=555, sender_type="channel"))
@@ -299,12 +298,10 @@ class TestContactButton:
     def test_contact_url_override_wins(self):
         """v17.0.0 (مواصفة الخطوة 2): رابط زر «مراسلة» يُبنى من
         contact_candidates حصراً (المصدر الوحيد) — contact_url القديم
-        (ناقل tg://user?id التاريخي) لم يعد مصدراً للزر."""
+        لم يعد مصدراً للزر. v17.9: المرشّح الوحيد openmessage."""
         row = build_alert_buttons(sender_id=SENDER_ID,
                                   contact_url="https://t.me/merged_name")
-        # v17.1: المرشّح الأول tg://user?id (المصدر الوحيد — contact_url مهمل)
-        assert row[0][0]["url"] == f"tg://user?id={SENDER_ID}"
-
+        assert row[0][0]["url"] == f"tg://openmessage?user_id={SENDER_ID}"
     def test_include_user_button_false_drops_only_contact(self):
         """بعد رفض tg://user (خصوصية): زر المراسلة فقط يُسقط — ويبقى زر
         «جروب» برابط الرسالة (v16.5.0: جروب = الرسالة داخل القروب)."""
@@ -362,31 +359,19 @@ class TestAlertBotSend:
         assert _strip_rtl(sent["text"]) == escape_alert_body("نص الرسالة الأصلي")
 
     @pytest.mark.asyncio
-    async def test_send_user_id_button_without_username(self):
-        """spec #15: بلا username → زر المرسل (اسم الظاهر) برابط tg://user
-        مُقبل + method=mention_button (v14.9.3)."""
-        bot = _FakeAlertBot([])
-        ok, method, _ = await bot.send(_data())
-        assert ok is True and method == "mention_button"
-        row = bot.calls[0]["payload"]["reply_markup"]["inline_keyboard"][0]
-        # v17.2: رابط الزر tg://user?id (المرشّح الأول) بتسمية «مراسلة» ثابتة
-        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in row
-
-    @pytest.mark.asyncio
-    async def test_privacy_rejection_advances_to_next_candidate(self):
-        """v17.1: BUTTON_USER_PRIVACY_RESTRICTED → يتقدّم السلّم للمرشّح
-        التالي (tg://openmessage) — التنبيه يُسلَّم ولا يُحذف الزر."""
+    async def test_privacy_rejection_falls_to_callback(self):
+        """v17.9: رفض زر openmessage (BUTTON_USER_PRIVACY_RESTRICTED) →
+        الصيغة الحصرية لا مرشّح URL آخر → زر callback الاحتياطي «مراسلة»
+        مع بقاء بقية الأزرار — التنبيه يُسلَّم والرفض يُسجَّل."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_PRIVACY_RESTRICTED"}),
             (200, {"ok": True}),
         ])
         ok, method, _ = await bot.send(_data())
-        assert ok is True and method == "mention_button"
+        assert ok is True and method == "text_only"
         row = bot.calls[1]["payload"]["reply_markup"]["inline_keyboard"][0]
         assert {"text": "مراسلة",
-                "url": f"tg://openmessage?user_id={SENDER_ID}"} in row
-
-    @pytest.mark.asyncio
+                "callback_data": f"contactinfo_{SENDER_ID}"} in row
     async def test_client_fallback_carries_entity_pack(self):
         """الطبقة الاحتياطية (MTProto) ترسل نفس النص الأدنى (v17.4) —
         بلا كيانات formatting والنقر كله في الأزرار المرفقة."""
@@ -573,28 +558,26 @@ class TestMultiAccountMerge:
 class TestSpecTenCases:
     def test_case1_username_plus_uid(self):
         """Test 1: username=@iesk1 + user_id → نص أصلي حرفي + زر موجود
-        برابط t.me (v17.4 — بلا ترويسة في النص)."""
+        بالصيغة الحصرية (v17.9 — اليوزرنيم ليس شرطاً ولا مصدراً للزر)."""
         built = build_alert_html(_data(sender_id=123456789, sender_username="@iesk1"))
         assert _strip_rtl(built["text"]) == escape_alert_body("نص الرسالة الأصلي")
-        assert {"text": "مراسلة", "url": "https://t.me/iesk1"} in built["buttons"][0]  # v17.2
-
+        assert {"text": "مراسلة",
+                "url": "tg://openmessage?user_id=123456789"} in built["buttons"][0]
     def test_case2_no_username_uid_5601276336(self):
-        """Test 2: username=None + user_id=5601276336 → زر tg://user?id.
+        """Test 2: username=None + user_id=5601276336 → زر openmessage.
         v17.4: المعرف في الخلفية والأزرار — لا مرساة في النص."""
         built = build_alert_html(_data(sender_id=5601276336, sender_first_name="نواف",
                                        sender_last_name=None))
         assert "<a " not in built["text"]  # بلا مرساة اسم في القالب الأدنى
-        # v17.1: رابط الزر tg://user?id (المرشّح الأول — مسار MTProto-first)
-        assert "tg://user?id=5601276336" in [b["url"] for b in built["buttons"][0]]
-        assert "— @" not in built["text"]  # بلا username → لا لاحقة مُختلقّة
-
+        # v17.9: رابط الزر الصيغة الحصرية بالمعرّف الحقيقي
+        assert "tg://openmessage?user_id=5601276336" in [b["url"] for b in built["buttons"][0]]
+        assert "—" not in built["text"]  # بلا username → لا لاحقة مُختلقّة
     def test_case3_no_username_uid_1630216165(self):
         """Test 3: username=None + user_id=1630216165 → نفس المطلوب."""
         built = build_alert_html(_data(sender_id=1630216165, sender_first_name="أحمد",
                                        sender_last_name=None))
-        assert "tg://user?id=1630216165" in [b["url"] for b in built["buttons"][0]]
+        assert "tg://openmessage?user_id=1630216165" in [b["url"] for b in built["buttons"][0]]
         assert built["contact_method"] == "mention_button"
-
     def test_case4_cached_user_no_api(self):
         """Test 4: cached → لا API request — مغطى في TestEntityCache.test_cache_hit_no_api_request."""
         # الحل المركزي نفسه بلا I/O إطلاقاً (pure-sync)
@@ -624,8 +607,7 @@ class TestSpecTenCases:
         t = resolve_contact_target(sender_id=SENDER_ID, first_name="نواف")
         # حتى لو حملت data حقول مصدر توجيه، لا تؤثر على الهدف
         assert t.user_id == SENDER_ID
-        assert t.selected_url == f"tg://user?id={SENDER_ID}"
-
+        assert t.selected_url == f"tg://openmessage?user_id={SENDER_ID}"
     def test_case10_avatar_failure_alert_continues(self):
         """Test 10: فشل الصورة → التنبيه + الاسم + الزر كلهم يستمرون."""
         built = build_alert_html(_data(sender_photo_available=False,
@@ -682,7 +664,8 @@ def sender_logs():
 
 class TestLogging:
     def test_log_line_contains_spec_fields(self, sender_logs):
-        """spec #22: الحقول المطلوبة تظهر في سطر [SENDER] واحد."""
+        """spec #22: الحقول المطلوبة تظهر في سطر [SENDER] واحد.
+        v17.9: selected_target=openmessage (الصيغة الحصرية)."""
         t = resolve_contact_target(sender_id=SENDER_ID, username="iesk1")
         log_sender_resolution(t, message_id=4242, chat_id=CHAT_ID,
                               sender_id=SENDER_ID, resolution="nav",
@@ -692,10 +675,9 @@ class TestLogging:
         for field in ("[SENDER] message_id=4242", "chat_id=-100111222333",
                       "sender_id=5601276336", "username=iesk1",
                       "user_id_target=AVAILABLE", "openmessage_target=AVAILABLE",
-                      "selected_target=username", "clickable_name=SUCCESS",
+                      "selected_target=openmessage", "clickable_name=SUCCESS",
                       "contact_button=SUCCESS"):
             assert field in line, field
-
     def test_log_failure_reason(self, sender_logs):
         t = resolve_contact_target(sender_id=0)
         log_sender_resolution(t, message_id=1, clickable=False, contact_button=False)
@@ -728,13 +710,15 @@ class TestMetrics:
             assert key in snap, key
 
     def test_counters_increment(self):
-        """v14.7.0: بلا username → user_id_fallback هو العدّاد الفعلي
-        (v14.7.0 جعل tg://user?id قبل openmessage في سلسلة الاختيار)."""
-        before = get_contact_metrics_snapshot()["user_id_fallback"]
-        resolve_contact_target(sender_id=SENDER_ID)  # بلا username → fallback
-        after = get_contact_metrics_snapshot()["user_id_fallback"]
-        assert after == before + 1
-
+        """v17.9: بلا username → openmessage_fallback هو العدّاد الفعلي
+        (الصيغة الحصرية مختارة) وuser_id_fallback لا يُحصى بعدم الاختيار."""
+        before_om = get_contact_metrics_snapshot()["openmessage_fallback"]
+        before_uid = get_contact_metrics_snapshot()["user_id_fallback"]
+        resolve_contact_target(sender_id=SENDER_ID)  # بلا username → الحصرية
+        after_om = get_contact_metrics_snapshot()["openmessage_fallback"]
+        after_uid = get_contact_metrics_snapshot()["user_id_fallback"]
+        assert after_om == before_om + 1
+        assert after_uid == before_uid
     def test_metric_inc_never_raises(self):
         metric_inc("not_a_key")  # مفتاح غير معروف → تجاهل صامت
         metric_inc("clickable_sender_success", by=0)
@@ -759,7 +743,8 @@ class TestFinalTemplate:
         ]
 
     def test_monitor_build_alert_uses_same_target(self):
-        """مسار الحسابات (monitors._build_alert) يبني نفس النص بلا أزرار."""
+        """مسار الحسابات (monitors._build_alert) يبني نفس النص بلا أزرار.
+        v17.9: نفس اللوحة لكل المسارات — مراسلة بالصيغة الحصرية."""
         from monitors import EnhancedAccountMonitor
         account = {"id": 1, "prefix": "ACCOUNT_1", "name": "A1", "session": "s",
                    "api_id": 1, "api_hash": "h", "phone": "+966500000000", "priority": 1}
@@ -774,9 +759,8 @@ class TestFinalTemplate:
                                        contact_target=target)
         # v17.4: النص الأدنى الحرفي — القالب واحد عبر كل المسارات
         assert _strip_rtl(text) == escape_alert_body("النص")
-        # v14.9.3 + v16.5.0: نفس اللوحة لكل المسارات (زر المرسل باسمه الظاهر ← جروب برابط الرسالة)
+        # v17.2 + v17.9: [ عرض الرسالة ] [ مراسلة ] — الصيغة الحصرية
         assert buttons == [[
-            # v17.2: [ عرض الرسالة ] [ مراسلة ] — مرشّح المعرّف tg://user?id
             {"text": "عرض الرسالة", "url": "https://t.me/c/111222333/4242"},
-            {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"},
+            {"text": "مراسلة", "url": f"tg://openmessage?user_id={SENDER_ID}"},
         ]]

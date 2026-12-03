@@ -52,7 +52,7 @@ GOLDEN = {
         # أزرار بوت التنبيهات: صف واحد بالتخطيط المعتمد v17.2
         "bot_buttons": [
             {"text": "عرض الرسالة", "url": "https://t.me/mygroup/123"},
-            {"text": "مراسلة", "url": "https://t.me/ahmed_99"},
+            {"text": "مراسلة", "url": "tg://openmessage?user_id=555000111"},  # v17.9
         ],
     },
     "S2_private_chat": {
@@ -60,21 +60,21 @@ GOLDEN = {
         "bot_buttons": [
             # بلا username: مرشّح المعرّف الأول tg://user?id — MTProto-first
             {"text": "عرض الرسالة", "url": "https://t.me/c/1234567890/456"},
-            {"text": "مراسلة", "url": "tg://user?id=777000222"},
+            {"text": "مراسلة", "url": "tg://openmessage?user_id=777000222"},  # v17.9
         ],
     },
     "S3_no_username_hash": {
         "alert": escape_alert_body("أبي مساعدة في واجب الاحصاء ضروري"),
         # بلا روابط → تُحذف أزرار التنقل بصدق (لا روابط وهمية)
         "bot_buttons": [
-            {"text": "مراسلة", "url": "tg://user?id=888000333"},  # v17.2
+            {"text": "مراسلة", "url": "tg://openmessage?user_id=888000333"},  # v17.9
         ],
     },
     "S4_unknown_title": {
         "alert": escape_alert_body("أبي مساعدة في واجب الاحصاء ضروري"),
         "bot_buttons": [
             {"text": "عرض الرسالة", "url": "https://t.me/eng_group/789"},
-            {"text": "مراسلة", "url": "https://t.me/user_x"},  # v17.2
+            {"text": "مراسلة", "url": "tg://openmessage?user_id=999000444"},  # v17.9
         ],
     },
 }
@@ -234,7 +234,7 @@ class TestAlertRegression:
                 # استجابة واقعية: كيان text_link عند موضع الاسم (offset الترويسة)
                 from contact_target import SENDER_LABEL as _SL, utf16_len as _u16
                 return 200, {"ok": True, "result": {"message_id": 11, "entities": [
-                    {"type": "text_link", "offset": _u16(_SL), "length": 9, "url": "https://t.me/ahmed_99"},
+                    {"text": "مراسلة", "url": "tg://openmessage?user_id=555000111"},  # v17.9
                 ]}}
 
         bot = _CaptureBot()
@@ -292,7 +292,7 @@ class TestAlertRegression:
         assert row[0]["text"] == "عرض الرسالة"
         assert "https://t.me/c/1234567890/456" in [b["url"] for b in row]
         assert row[1]["text"] == "مراسلة"
-        assert row[1]["url"] == "tg://user?id=777000222"
+        assert row[1]["url"] == "tg://openmessage?user_id=777000222"
 
     @pytest.mark.asyncio
     async def test_bot_api_no_edit_when_name_entity_present(self, monitor):
@@ -308,7 +308,7 @@ class TestAlertRegression:
                 self.methods.append(method)
                 from contact_target import SENDER_LABEL as _SL, utf16_len as _u16
                 return 200, {"ok": True, "result": {"message_id": 33, "entities": [
-                    {"type": "text_link", "offset": _u16(_SL), "length": 4, "url": "tg://user?id=777000222"},
+                    {"text": "مراسلة", "url": "tg://openmessage?user_id=777000222"},  # v17.9
                 ]}}
 
         bot = _HealthyBot()

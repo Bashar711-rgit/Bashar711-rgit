@@ -545,12 +545,18 @@ def resolve_contact_target(
     # كل العملاء حين تعرف هوية المرسل؛ ورفض Bot API له (خصوصية)
     # مُعالَج بسلامة كاملة (إعادة إرسال بلا زر مراسلة + ذاكرة سلبية
     # + رابط اسم يتحول لرابط الرسالة المصدر).
-    if username_url:
+    # ══ v17.9 (الصيغة الحصرية من المالك): openmessage أولاً ══
+    # selected_url/target_type يعكسان الزر الفعلي المُرسل في كل تنبيه
+    # (tg://openmessage?user_id={USER_ID} بالمعرّف الحقيقي) — الإيصالات
+    # واللوج صادقة مع زر «مراسلة». tg://user?id= لا يُختار أبداً بدلاً
+    # منها؛ username_url/user_id_url يبقيان حقول بيانات للتوافق واللوج
+    # ولا يدخلان الاختيار إلا عند غياب معرّف المستخدم كلياً.
+    if openmessage_url:
+        selected_url, target_type = openmessage_url, "openmessage"
+    elif username_url:
         selected_url, target_type = username_url, "username"
     elif user_id_url:
         selected_url, target_type = user_id_url, "user_id"
-    elif openmessage_url:
-        selected_url, target_type = openmessage_url, "openmessage"
     else:
         selected_url, target_type = None, "none"
 

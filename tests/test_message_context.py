@@ -375,33 +375,31 @@ class TestMessageLink:
 
 
 # ═══════════════════ وسيلة التواصل (§4.3) ══════════════════════════════
-class TestContactAction:
     @pytest.mark.asyncio
     async def test_username_action(self):
+        """v17.9: الصيغة الحصرية — حتى مع وجود Username."""
         ctx = await acollect(sender_username="Lara507")
         r = build_contact_action(ctx)
-        assert r == {"url": "https://t.me/Lara507", "kind": "username",
-                     "reason_if_none": ""}
+        assert r == {"url": f"tg://openmessage?user_id={SID}",
+                     "kind": "openmessage", "reason_if_none": ""}
 
     @pytest.mark.asyncio
     async def test_tg_user_action_no_username(self):
-        """v17.1 (تحديث المالك): مرشّح المعرّف الأول tg://user?id — عبر مسار
-        MTProto-first (Bot API وحده قد يرفضه فيتقدّم السلّم)."""
+        """v17.9: بلا username → نفس الصيغة الحصرية بالمعرّف الحقيقي."""
         ctx = await acollect()
         r = build_contact_action(ctx)
-        assert r["kind"] == "tg_user"
-        assert r["url"] == f"tg://user?id={SID}"
+        assert r["kind"] == "openmessage"
+        assert r["url"] == f"tg://openmessage?user_id={SID}"
 
+class TestContactAction:
     @pytest.mark.asyncio
     async def test_bot_keeps_button_policy(self):
-        """البوت يحصل على الزر مثل المستخدم — سلوك المشروع القائم محفوظ
-        (v17.1: مرشّح tg://user?id أولاً ثم openmessage)."""
+        """البوت يحصل على الزر مثل المستخدم — v17.9: الصيغة الحصرية
+        بالمعرّف الحقيقي (لا tg://user?id=)."""
         ctx = await acollect(sender_type="bot", sender_is_bot=True)
         r = build_contact_action(ctx)
-        assert r["kind"] == "tg_user"
-        assert r["url"] == f"tg://user?id={SID}"
-
-    @pytest.mark.asyncio
+        assert r["kind"] == "openmessage"
+        assert r["url"] == f"tg://openmessage?user_id={SID}"
     async def test_channel_no_action(self):
         ctx = await acollect(sender_id=-100999, sender_type="channel")
         r = build_contact_action(ctx)
@@ -559,7 +557,8 @@ class TestAlertShapeViaContext:
 
     @pytest.mark.asyncio
     async def test_context_fills_absent_data_only(self):
-        """fill-if-absent: السياق يملأ الغائب فقط — الحاضر يتفوق."""
+        """fill-if-absent: السياق يملأ الغائب فقط — الحاضر يتفوق.
+        v17.9: زر «مراسلة» بالصيغة الحصرية بالمعرّف الحقيقي مهما وجد يوزرنيم."""
         bot = _FakeAlertBot([(200, {"ok": True})])
         ctx = await collect_message_context(
             _data(sender_username="ctx_name", sender_first_name="سياق"))
@@ -573,9 +572,9 @@ class TestAlertShapeViaContext:
         )
         assert ok is True and method == "username"
         txt = bot.calls[0]["payload"]["text"]
-        # v17.4: قيمة data تتفوق في الخلفية — الزر برابط data (النص أصلي حرفي)
+        # v17.4: قيمة data تتفوق في الخلفية — النص أصلي حرفي (بلا روابط ظاهرة)
         assert "https://t.me/data_name" not in txt
         assert _strip_rtl(txt) == "النص الأصلي"
         contact = next(b for b in bot.calls[0]["payload"]["reply_markup"]["inline_keyboard"][0]
                        if _strip_rtl(b["text"]) == "مراسلة")
-        assert contact["url"] == "https://t.me/data_name"
+        assert contact["url"] == f"tg://openmessage?user_id={SID}"

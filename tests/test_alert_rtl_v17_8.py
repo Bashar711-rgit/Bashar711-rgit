@@ -218,8 +218,8 @@ class TestBotApiPath:
         rows = [[b["text"] for b in row] for row in built["buttons"]]
         assert rows == [["عرض الرسالة", "مراسلة"]]
         urls = {b["text"]: (b.get("url") or "") for row in built["buttons"] for b in row}
-        # زر مراسلة: يوزرنيم موثق → t.me حرفي (بلا @ وبلا مسافات)
-        assert urls["مراسلة"] == "https://t.me/Jvvu1"
+        # زر مراسلة: الصيغة الحصرية بمعرّف تيليجرام الحقيقي حرفياً
+        assert urls["مراسلة"] == "tg://openmessage?user_id=265235427"  # v17.9: الصيغة الحصرية حتى مع يوزرنيم موثّق
         # زر عرض الرسالة: رابط الرسالة الأصلية (آلية v17.1/v17.2 كما هي)
         assert urls["عرض الرسالة"] == "https://t.me/mygroup/55"
 

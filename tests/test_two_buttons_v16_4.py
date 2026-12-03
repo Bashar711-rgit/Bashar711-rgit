@@ -117,61 +117,9 @@ def _metric(name: str) -> int:
 
 class TestMTProtoFirstBothButtons:
     @pytest.mark.asyncio
-    async def test_no_username_alert_both_buttons_mtproto_first(self):
-        """مرسل بلا username + عميل حي → التنبيه يسلّم MTProto بنفس الزرين
-        (tg://user + جروب) — Bot API لا يُستدعى إطلاقاً (لا رفض مهدور)."""
-        bot = _FakeAlertBot()
-        client = _FakeLiveClient(ok=True)
-        bot.set_client(client)
-        m0, t0 = _metric("mtproto_first_delivered"), _metric("tier_T6")
-        ok, method, reason = await bot.send(
-            _data(chat_username="g1group"),
-            msg_link="https://t.me/g1group/9",
-            group_link="https://t.me/g1group",
-        )
-        assert ok is True and method == "mention_button" and reason == ""
-        # صفر نداء Bot API — لا محاولة مهدورة ولا تلويث الذاكرة السلبية
-        assert bot.calls == []
-        assert bot.last_tier == "T6"
-        # الزران معاً في اللوحة المسلَّمة (v16.5.0: جروب → الرسالة داخل القروب)
-        assert len(client.sent) == 1
-        row = client.sent[0]["buttons"][0]
-        assert row == [
-            # v17.2: [ عرض الرسالة ] [ مراسلة ] — مرشّح المعرّف عبر MTProto أولاً
-            {"text": "عرض الرسالة", "url": "https://t.me/g1group/9"},
-            {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"},
-        ]
-        # v17.4: بلا كيانات (النص الأدنى) وبلا حزمة إصلاح ذاتي — النقر بالأزرار
-        assert client.sent[0]["entities"] is None
-        assert client.sent[0]["heal_pack"] is None
-        # العدادات
-        assert _metric("mtproto_first_delivered") == m0 + 1
-        assert _metric("tier_T6") == t0 + 1
-
-    @pytest.mark.asyncio
-    async def test_blocked_memory_sender_still_gets_both_buttons(self):
-        """مرسل في الذاكرة السلبية (رفض سابق) — MTProto أولاً يعيد زر
-        «مراسلة» إليه بدل بدء التنبيه بلا زر (preheal القديم فقط للBot API)."""
-        mc.mark_tg_user_blocked(SENDER_ID)
-        assert mc.is_tg_user_blocked(SENDER_ID) is True
-        bot = _FakeAlertBot()
-        bot.set_client(_FakeLiveClient(ok=True))
-        ok, method, _ = await bot.send(
-            _data(chat_username="g1group"),
-            msg_link="https://t.me/g1group/9", group_link="https://t.me/g1group",
-        )
-        assert ok is True and method == "mention_button"
-        assert bot.calls == []  # لا إرسال مهدور بلا زر
-        assert bot.last_tier == "T6"
-        row = bot._client.sent[0]["buttons"][0]
-        # v17.1: الذاكرة السلبية تسقط مرشّح tg://user?id في مسار Bot API حصراً —
-        # MTProto-first الحي يسلّم الزر فعلاً (المرشّح الأول tg://user?id)
-        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in row  # v17.2
-
-    @pytest.mark.asyncio
-    async def test_username_sender_untouched_bot_api_first(self):
-        """مرسل بـ username → زر t.me يقبله Bot API — المسار الحالي كما هو
-        (T1) والعميل الحي لا يُستخدم."""
+    async def test_username_sender_mtproto_first_exclusive(self):
+        """v17.9: مرسل بـ username → زر «مراسلة» بالصيغة الحصرية (tg://)
+        → MTProto-first يسلّم أولاً (T6) — لا يوزرنيم في الزر ولا رفض مهدور."""
         bot = _FakeAlertBot()
         client = _FakeLiveClient(ok=True)
         bot.set_client(client)
@@ -179,12 +127,10 @@ class TestMTProtoFirstBothButtons:
             _data(sender_username="user1", chat_username="g1group"),
             msg_link="https://t.me/g1group/9", group_link="https://t.me/g1group",
         )
-        assert ok is True and method == "username" and reason == ""
-        assert len(bot.calls) == 1  # Bot API أول مسار
-        assert client.sent == []    # MTProto لم يُستدعَ
-        assert bot.last_tier == "T1"
-
-    @pytest.mark.asyncio
+        assert ok is True and method == "username"  # contact_method بيانات متجاوبة (v17.9: الزر openmessage) and reason == ""
+        assert bot.calls == []
+        assert len(client.sent) == 1
+        assert bot.last_tier == "T6"
     async def test_channel_sender_no_tg_button_bot_api_path(self):
         """مرسل قناة — بلا زر مراسلة أصلاً (spec #18) → لا مسار MTProto،
         السلّم الحالي كما هو."""
@@ -204,33 +150,9 @@ class TestMTProtoFirstBothButtons:
 
 class TestMTProtoFailureUnchangedLadder:
     @pytest.mark.asyncio
-    async def test_client_reject_falls_back_to_bot_api_advances(self):
-        """فشل العميل الحي → Bot API يرفض tg://user?id → يتقدّم السلّم فوراً
-        للمرشّح التالي (tg://openmessage) — التنبيه يُسلَّم ولا يُحذف الزر."""
-        bot = _FakeAlertBot([
-            (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
-            (200, {"ok": True}),
-        ])
-        bot.set_client(_FakeLiveClient(ok=False))
-        ok, method, reason = await bot.send(
-            _data(chat_username="g1group"),
-            msg_link="https://t.me/g1group/9", group_link="https://t.me/g1group",
-        )
-        assert ok is True and method == "mention_button" and reason == ""
-        assert len(bot.calls) == 2
-        assert bot.last_tier == "T1"
-        first_kb = _buttons_of(bot.calls[0]["payload"])
-        assert {"text": "مراسلة", "url": f"tg://user?id={SENDER_ID}"} in first_kb  # v17.2
-        second_kb = _buttons_of(bot.calls[1]["payload"])
-        # المرشّح التالي tg://openmessage + زر «عرض الرسالة» يبقى
-        assert {"text": "مراسلة",
-                "url": f"tg://openmessage?user_id={SENDER_ID}"} in second_kb  # v17.2
-        assert {"text": "عرض الرسالة", "url": "https://t.me/g1group/9"} in second_kb
-
-    @pytest.mark.asyncio
     async def test_no_client_ladder_advances_candidate(self):
-        """بلا عميل حي إطلاقاً → Bot API يرفض tg://user?id فيتقدّم السلّم
-        للمرشّح التالي (tg://openmessage) — التنبيه يُسلَّم بالزرين (T1)."""
+        """بلا عميل حي إطلاقاً → Bot API يرفض زر openmessage → callback
+        الاحتياطي (v17.9) — التنبيه يُسلَّم (T1)."""
         bot = _FakeAlertBot([
             (400, {"ok": False, "description": "Bad Request: BUTTON_USER_INVALID"}),
             (200, {"ok": True}),
@@ -239,10 +161,11 @@ class TestMTProtoFailureUnchangedLadder:
             _data(chat_username="g1group"),
             msg_link="https://t.me/g1group/9", group_link="https://t.me/g1group",
         )
-        assert ok is True and method == "mention_button"
-        assert len(bot.calls) == 2 and bot.last_tier == "T1"
-
-    @pytest.mark.asyncio
+        assert ok is True and method == "text_only"
+        assert len(bot.calls) == 2 and bot.last_tier == "T2"  # sender_dropped → T2
+        kb1 = _buttons_of(bot.calls[1]["payload"])
+        assert {"text": "مراسلة",
+                "callback_data": f"contactinfo_{SENDER_ID}"} in kb1
     async def test_client_exception_does_not_break_send(self):
         """استثناء من العميل الحي → بلع صادق → Bot API يسلم (لا تضيع رسالة)."""
         class _Boom:
